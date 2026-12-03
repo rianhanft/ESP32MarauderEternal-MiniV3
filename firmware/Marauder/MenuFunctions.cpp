@@ -5511,6 +5511,12 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_TV);
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "Amazon Devices", TFTCYAN, SCANNERS, [this]() {
+        // Passive recon: any Amazon device (Echo, Fire TV, Kindle, tablets) by
+        // OUI, plus Echo/Fire TV by setup-SSID signature. Receive-only.
+        WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_AMAZON);
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
       this->addNodes(menu, "Drone Remote ID", TFTORANGE, SCANNERS, [this]() {
         DroneRemoteID::run();                     // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
@@ -5572,7 +5578,12 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
           wifi_scan_obj.setCameraDeauthTargets(target);
           display_obj.clearScreen();
           this->drawStatusBar();
-          wifi_scan_obj.StartScan(WIFI_ATTACK_CAMERA_DEAUTH, TFT_RED);
+          // Single-device scope = lockdown/follow (chase the MAC across APs and
+          // bands); every other scope uses the static multi-link deauther.
+          wifi_scan_obj.StartScan(
+              target.follow ? WIFI_ATTACK_CAMERA_FOLLOW
+                            : WIFI_ATTACK_CAMERA_DEAUTH,
+              TFT_RED);
         };
         this->addNodes(menu, "Deauth All Cameras", TFTRED, DEAUTH_SNIFF,
           [launchCameraDeauth]() {
@@ -5593,6 +5604,13 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         this->addNodes(menu, "Deauth TVs", TFTRED, DEAUTH_SNIFF,
           [launchCameraDeauth]() {
             launchCameraDeauth(WiFiCameraDetector::FILTER_TV);
+          });
+        this->addNodes(menu, "Deauth Amazon", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            // Vendor-scoped: every Amazon device (Echo, Fire TV, Kindle,
+            // tablets). The picker's scopes still apply -- one device (follow),
+            // all Amazon, this AP, or all found.
+            launchCameraDeauth(WiFiCameraDetector::FILTER_AMAZON);
           });
       }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {

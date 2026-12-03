@@ -77,7 +77,13 @@ enum class DeviceClass : uint8_t {
   Doorbell = 1,
   BabyMonitor = 2,
   Listening = 3,
-  Tv = 4
+  Tv = 4,
+  // Neutral bucket for devices matched only by a broad vendor OUI (Amazon),
+  // where the OUI alone does not imply a camera/listening/TV role. Kept out of
+  // every class picker; reached only by the vendor-scoped FILTER_AMAZON. An
+  // Amazon device whose SSID names it ("echo"/"fire tv") is still routed to
+  // Listening/Tv by classify(), so this only holds OUI-only Amazon gear.
+  Other = 5
 };
 
 struct CameraOui {
@@ -200,10 +206,12 @@ constexpr CameraOui CAMERA_OUIS[] = {
   // Sonos speakers: dedicated vendor OUIs, so a match reliably means a Sonos
   // device (the "listening" class). Not every Sonos model has a microphone --
   // One/Beam/Arc/Era/Move/Roam do, older Play:x do not -- but the OUI alone is
-  // a solid device-class signal. Amazon Echo and Google Nest are intentionally
-  // NOT listed by OUI: their prefixes are shared across each company's whole
-  // product line (Fire TV, Kindle, Chromecast, Pixel, thermostats), so an
-  // OUI-only match would misfire; those are detected via SSID signatures.
+  // a solid device-class signal. Google Nest is intentionally NOT listed by
+  // OUI: its prefixes are shared across the whole product line (Chromecast,
+  // Pixel, thermostats), so an OUI-only match would misfire; it is detected via
+  // SSID signatures. Amazon IS listed by OUI (far below) but only for the
+  // vendor-scoped Amazon-devices mode -- it maps to the neutral Other class, so
+  // it never lands in this Listening picker by OUI alone.
   {0x000E58, CameraVendor::Sonos}, {0x347E5C, CameraVendor::Sonos},
   {0x38420B, CameraVendor::Sonos}, {0x48A6B8, CameraVendor::Sonos},
   {0x542A1B, CameraVendor::Sonos}, {0x5CAAFD, CameraVendor::Sonos},
@@ -214,10 +222,13 @@ constexpr CameraOui CAMERA_OUIS[] = {
 
   // Smart TVs / streaming devices (the "Tv" class). Roku and Vizio have
   // dedicated vendor OUIs, so a match reliably means that brand's TV/streamer.
-  // Amazon Fire TV, Google Chromecast, and Apple TV are NOT listed by OUI --
-  // their prefixes are shared across each maker's whole product line (or, for
-  // Apple, with every iPhone/Mac) -- so they are detected via SSID signatures
-  // in classify() instead, never by a blanket OUI match.
+  // Google Chromecast and Apple TV are NOT listed by OUI -- their prefixes are
+  // shared across each maker's whole product line (or, for Apple, with every
+  // iPhone/Mac) -- so they are detected via SSID signatures in classify()
+  // instead, never by a blanket OUI match. Amazon Fire TV is reachable by OUI
+  // only through the vendor-scoped Amazon-devices mode (Amazon maps to the
+  // neutral Other class, so a Fire TV never enters this TV picker by OUI alone;
+  // a "fire tv" SSID still routes it here via classify()).
   {0x000D4B, CameraVendor::Roku}, {0xB0A737, CameraVendor::Roku},
   {0x306A4F, CameraVendor::Roku}, {0x6092C8, CameraVendor::Roku},
   {0x345E08, CameraVendor::Roku}, {0x5006F5, CameraVendor::Roku},
@@ -232,7 +243,68 @@ constexpr CameraOui CAMERA_OUIS[] = {
   {0x3C9BD6, CameraVendor::Vizio}, {0x80051F, CameraVendor::Vizio},
   {0xA06A44, CameraVendor::Vizio}, {0xA48D3B, CameraVendor::Vizio},
   {0xC41CFF, CameraVendor::Vizio}, {0xCC95D7, CameraVendor::Vizio},
-  {0xE838A0, CameraVendor::Vizio}, {0xF04FE0, CameraVendor::Vizio}
+  {0xE838A0, CameraVendor::Vizio}, {0xF04FE0, CameraVendor::Vizio},
+
+  // Amazon Technologies Inc. -- the full set of IEEE MA-L assignments (pulled
+  // from the IEEE OUI registry). Unlike the camera/Sonos/Roku/Vizio blocks
+  // above, these prefixes are shared across Amazon's whole product line (Echo,
+  // Fire TV, Kindle, Fire tablets), so a match means "an Amazon device", not a
+  // specific role. vendorClass() maps Amazon to the neutral Other class so these
+  // never pollute the camera/listening/TV pickers; they are reached only by the
+  // dedicated Amazon-devices mode (FILTER_AMAZON), which is vendor-scoped by
+  // design and whose collateral (hitting all your Amazon gear) is the intent.
+  {0x007147, CameraVendor::Amazon},  {0x008621, CameraVendor::Amazon},  {0x00BB3A, CameraVendor::Amazon},  {0x00F361, CameraVendor::Amazon},
+  {0x00FC8B, CameraVendor::Amazon},  {0x0812A5, CameraVendor::Amazon},  {0x0857FB, CameraVendor::Amazon},  {0x086AE5, CameraVendor::Amazon},
+  {0x087B0F, CameraVendor::Amazon},  {0x087C39, CameraVendor::Amazon},  {0x08849D, CameraVendor::Amazon},  {0x089115, CameraVendor::Amazon},
+  {0x0891A3, CameraVendor::Amazon},  {0x08A6BC, CameraVendor::Amazon},  {0x08C224, CameraVendor::Amazon},  {0x0C43F9, CameraVendor::Amazon},
+  {0x0C47C9, CameraVendor::Amazon},  {0x0CDC91, CameraVendor::Amazon},  {0x0CEE99, CameraVendor::Amazon},  {0x1009F9, CameraVendor::Amazon},
+  {0x109693, CameraVendor::Amazon},  {0x10AE60, CameraVendor::Amazon},  {0x10BF67, CameraVendor::Amazon},  {0x10CE02, CameraVendor::Amazon},
+  {0x140AC5, CameraVendor::Amazon},  {0x149138, CameraVendor::Amazon},  {0x180B1B, CameraVendor::Amazon},  {0x1848BE, CameraVendor::Amazon},
+  {0x18742E, CameraVendor::Amazon},  {0x1C12B0, CameraVendor::Amazon},  {0x1C4D66, CameraVendor::Amazon},  {0x1C93C4, CameraVendor::Amazon},
+  {0x1CFE2B, CameraVendor::Amazon},  {0x2010B1, CameraVendor::Amazon},  {0x20A171, CameraVendor::Amazon},  {0x20BEB8, CameraVendor::Amazon},
+  {0x20D476, CameraVendor::Amazon},  {0x20FE00, CameraVendor::Amazon},  {0x244CE3, CameraVendor::Amazon},  {0x24CE33, CameraVendor::Amazon},
+  {0x2824C9, CameraVendor::Amazon},  {0x2873F6, CameraVendor::Amazon},  {0x28EF01, CameraVendor::Amazon},  {0x2C71FF, CameraVendor::Amazon},
+  {0x304D1F, CameraVendor::Amazon},  {0x3425BE, CameraVendor::Amazon},  {0x34AFB3, CameraVendor::Amazon},  {0x34D270, CameraVendor::Amazon},
+  {0x386FF4, CameraVendor::Amazon},  {0x38F73D, CameraVendor::Amazon},  {0x3C5CC4, CameraVendor::Amazon},  {0x3CE441, CameraVendor::Amazon},
+  {0x4089C6, CameraVendor::Amazon},  {0x40A2DB, CameraVendor::Amazon},  {0x40A9CF, CameraVendor::Amazon},  {0x40B4CD, CameraVendor::Amazon},
+  {0x40F6BC, CameraVendor::Amazon},  {0x440049, CameraVendor::Amazon},  {0x443D54, CameraVendor::Amazon},  {0x444201, CameraVendor::Amazon},
+  {0x44650D, CameraVendor::Amazon},  {0x446D7F, CameraVendor::Amazon},  {0x447B45, CameraVendor::Amazon},  {0x44B4B2, CameraVendor::Amazon},
+  {0x44D5CC, CameraVendor::Amazon},  {0x4843DD, CameraVendor::Amazon},  {0x485F2D, CameraVendor::Amazon},  {0x48785E, CameraVendor::Amazon},
+  {0x48B423, CameraVendor::Amazon},  {0x4C1744, CameraVendor::Amazon},  {0x4C53FD, CameraVendor::Amazon},  {0x4C60AD, CameraVendor::Amazon},
+  {0x4CEFC0, CameraVendor::Amazon},  {0x5007C3, CameraVendor::Amazon},  {0x50995A, CameraVendor::Amazon},  {0x50D45C, CameraVendor::Amazon},
+  {0x50DCE7, CameraVendor::Amazon},  {0x50F5DA, CameraVendor::Amazon},  {0x542B1C, CameraVendor::Amazon},  {0x580987, CameraVendor::Amazon},
+  {0x589A3E, CameraVendor::Amazon},  {0x58A8E8, CameraVendor::Amazon},  {0x58E488, CameraVendor::Amazon},  {0x5C8B6B, CameraVendor::Amazon},
+  {0x64C9F1, CameraVendor::Amazon},  {0x64CDC2, CameraVendor::Amazon},  {0x680125, CameraVendor::Amazon},  {0x6813F3, CameraVendor::Amazon},
+  {0x6837E9, CameraVendor::Amazon},  {0x6854FD, CameraVendor::Amazon},  {0x689A87, CameraVendor::Amazon},  {0x689FD4, CameraVendor::Amazon},
+  {0x68B691, CameraVendor::Amazon},  {0x68DBF5, CameraVendor::Amazon},  {0x68F63B, CameraVendor::Amazon},  {0x6C0C9A, CameraVendor::Amazon},
+  {0x6C55B1, CameraVendor::Amazon},  {0x6C5697, CameraVendor::Amazon},  {0x6C688A, CameraVendor::Amazon},  {0x6C999D, CameraVendor::Amazon},
+  {0x7070AA, CameraVendor::Amazon},  {0x7458F3, CameraVendor::Amazon},  {0x747548, CameraVendor::Amazon},  {0x74A7EA, CameraVendor::Amazon},
+  {0x74C246, CameraVendor::Amazon},  {0x74D423, CameraVendor::Amazon},  {0x74D637, CameraVendor::Amazon},  {0x74E20C, CameraVendor::Amazon},
+  {0x74ECB2, CameraVendor::Amazon},  {0x786C84, CameraVendor::Amazon},  {0x78A03F, CameraVendor::Amazon},  {0x78E103, CameraVendor::Amazon},
+  {0x7C6166, CameraVendor::Amazon},  {0x7C6305, CameraVendor::Amazon},  {0x7CD566, CameraVendor::Amazon},  {0x7CEDC6, CameraVendor::Amazon},
+  {0x800CF9, CameraVendor::Amazon},  {0x806D71, CameraVendor::Amazon},  {0x80A63C, CameraVendor::Amazon},  {0x842859, CameraVendor::Amazon},
+  {0x844880, CameraVendor::Amazon},  {0x84D6D0, CameraVendor::Amazon},  {0x8829BF, CameraVendor::Amazon},  {0x8871E5, CameraVendor::Amazon},
+  {0x8C1952, CameraVendor::Amazon},  {0x8C2A85, CameraVendor::Amazon},  {0x8C4EBB, CameraVendor::Amazon},  {0x901195, CameraVendor::Amazon},
+  {0x90235B, CameraVendor::Amazon},  {0x90395F, CameraVendor::Amazon},  {0x90A822, CameraVendor::Amazon},  {0x90F82E, CameraVendor::Amazon},
+  {0x943A91, CameraVendor::Amazon},  {0x945915, CameraVendor::Amazon},  {0x945AFC, CameraVendor::Amazon},  {0x948580, CameraVendor::Amazon},
+  {0x98226E, CameraVendor::Amazon},  {0x98CCF3, CameraVendor::Amazon},  {0x9CC8E9, CameraVendor::Amazon},  {0xA002DC, CameraVendor::Amazon},
+  {0xA0D0DC, CameraVendor::Amazon},  {0xA0D2B1, CameraVendor::Amazon},  {0xA402B7, CameraVendor::Amazon},  {0xA40801, CameraVendor::Amazon},
+  {0xA8CA77, CameraVendor::Amazon},  {0xA8E621, CameraVendor::Amazon},  {0xAC416A, CameraVendor::Amazon},  {0xAC63BE, CameraVendor::Amazon},
+  {0xACCCFC, CameraVendor::Amazon},  {0xB0739C, CameraVendor::Amazon},  {0xB08BA8, CameraVendor::Amazon},  {0xB0CFCB, CameraVendor::Amazon},
+  {0xB0F7C4, CameraVendor::Amazon},  {0xB0FC0D, CameraVendor::Amazon},  {0xB4107A, CameraVendor::Amazon},  {0xB47C9C, CameraVendor::Amazon},
+  {0xB4B742, CameraVendor::Amazon},  {0xB4E454, CameraVendor::Amazon},  {0xB85F98, CameraVendor::Amazon},  {0xB8FE96, CameraVendor::Amazon},
+  {0xBCD810, CameraVendor::Amazon},  {0xC00195, CameraVendor::Amazon},  {0xC08D51, CameraVendor::Amazon},  {0xC091B9, CameraVendor::Amazon},
+  {0xC095CF, CameraVendor::Amazon},  {0xC49500, CameraVendor::Amazon},  {0xC4969F, CameraVendor::Amazon},  {0xC86C3D, CameraVendor::Amazon},
+  {0xC8C9B2, CameraVendor::Amazon},  {0xCC2293, CameraVendor::Amazon},  {0xCC9EA2, CameraVendor::Amazon},  {0xCCAFE3, CameraVendor::Amazon},
+  {0xCCF735, CameraVendor::Amazon},  {0xD4910F, CameraVendor::Amazon},  {0xD8BE65, CameraVendor::Amazon},  {0xD8FBD6, CameraVendor::Amazon},
+  {0xDC54D7, CameraVendor::Amazon},  {0xDC91BF, CameraVendor::Amazon},  {0xDCA0D0, CameraVendor::Amazon},  {0xE0CB1D, CameraVendor::Amazon},
+  {0xE0F728, CameraVendor::Amazon},  {0xE84C4A, CameraVendor::Amazon},  {0xE8D87E, CameraVendor::Amazon},  {0xEC0DE4, CameraVendor::Amazon},
+  {0xEC2BEB, CameraVendor::Amazon},  {0xEC315F, CameraVendor::Amazon},  {0xEC8AC4, CameraVendor::Amazon},  {0xECA138, CameraVendor::Amazon},
+  {0xF0272D, CameraVendor::Amazon},  {0xF02F9E, CameraVendor::Amazon},  {0xF04F7C, CameraVendor::Amazon},  {0xF08173, CameraVendor::Amazon},
+  {0xF0A225, CameraVendor::Amazon},  {0xF0D2F1, CameraVendor::Amazon},  {0xF0F0A4, CameraVendor::Amazon},  {0xF4032A, CameraVendor::Amazon},
+  {0xF854B8, CameraVendor::Amazon},  {0xF8FCE1, CameraVendor::Amazon},  {0xFC0F76, CameraVendor::Amazon},  {0xFC492D, CameraVendor::Amazon},
+  {0xFC65DE, CameraVendor::Amazon},  {0xFCA183, CameraVendor::Amazon},  {0xFCA667, CameraVendor::Amazon},  {0xFCD749, CameraVendor::Amazon},
+  {0xFCE9D8, CameraVendor::Amazon}
 };
 
 // Allocated in PSRAM on first use (see ensureBuffers()) instead of internal
@@ -308,14 +380,19 @@ DeviceClass vendorClass(CameraVendor vendor) {
       return DeviceClass::BabyMonitor;
     case CameraVendor::Sonos:
       // Always-listening / microphone-equipped class. Sonos arrives here via a
-      // dedicated OUI. Amazon/Google map to Listening too but only ever arrive
-      // via an SSID signature (they are not in the OUI table), so this never
-      // fires on a Fire TV, Kindle, Chromecast, or Pixel seen by its shared
-      // manufacturer OUI -- classify() routes a "fire tv"/"chromecast" SSID to
-      // the Tv class instead.
-    case CameraVendor::Amazon:
+      // dedicated OUI. Google maps to Listening too but only ever arrives via an
+      // SSID signature (not in the OUI table), so this never fires on a
+      // Chromecast or Pixel by its shared manufacturer OUI -- classify() routes
+      // a "chromecast"/"google home" SSID to the right class instead.
     case CameraVendor::Google:
       return DeviceClass::Listening;
+    case CameraVendor::Amazon:
+      // Amazon IS in the OUI table (for the dedicated Amazon-devices mode), but
+      // the OUI is shared across Echo, Fire TV, Kindle, and tablets, so an
+      // OUI-only Amazon hit gets the neutral Other class -- it stays out of the
+      // Listening/TV pickers and is reached only by FILTER_AMAZON. An Amazon
+      // SSID ("echo"/"fire tv") still refines the class in classify().
+      return DeviceClass::Other;
     case CameraVendor::Roku:
     case CameraVendor::Vizio:
       return DeviceClass::Tv;
@@ -489,7 +566,12 @@ void updateResult(const uint8_t* address, CameraVendor vendor,
     if (cls != DeviceClass::Camera)
       results[index].deviceClass = static_cast<uint8_t>(cls);
     results[index].rssi = rssi;
-    results[index].channel = channel;
+    // Pin the channel to associated-frame sightings: an off-channel probe
+    // request (broadcast BSSID, which is not stored) must not drag the stored
+    // channel onto a band the device is only scanning past. Update when this
+    // sighting carried a real BSSID, or the record has no BSSID fix yet.
+    if ((bssid && validUnicastAddress(bssid)) || !results[index].hasBssid)
+      results[index].channel = channel;
     results[index].lastSeen = millis();
     resultRevision++;
   }
@@ -704,9 +786,11 @@ bool classPasses(uint8_t deviceClass) {
     case FILTER_CAMERAS_ALL:
     default:
       // Every camera-type candidate (cameras, doorbells, baby monitors); the
-      // listening and TV classes have their own menus and are excluded here.
+      // listening, TV, and neutral (Amazon-by-OUI) classes have their own
+      // menus / vendor mode and are excluded here.
       return deviceClass != static_cast<uint8_t>(DeviceClass::Listening) &&
-             deviceClass != static_cast<uint8_t>(DeviceClass::Tv);
+             deviceClass != static_cast<uint8_t>(DeviceClass::Tv) &&
+             deviceClass != static_cast<uint8_t>(DeviceClass::Other);
   }
 }
 
@@ -718,7 +802,12 @@ uint8_t copyResults(Detection* output) {
   uint8_t out = 0;
   portENTER_CRITICAL(&resultMux);
   for (uint8_t i = 0; i < resultCount && out < MAX_RESULTS; i++) {
-    if (classPasses(results[i].deviceClass))
+    // FILTER_AMAZON is vendor-scoped (any Amazon device, regardless of class);
+    // every other filter is device-class scoped.
+    const bool pass = (activeFilter == FILTER_AMAZON)
+                          ? (strcmp(results[i].vendor, "Amazon") == 0)
+                          : classPasses(results[i].deviceClass);
+    if (pass)
       output[out++] = results[i];
   }
   portEXIT_CRITICAL(&resultMux);
@@ -752,6 +841,7 @@ const char* deauthTitle() {
     case FILTER_BABY:      return "BABY CAM DEAUTH";
     case FILTER_LISTENING: return "LISTENER DEAUTH";
     case FILTER_TV:        return "SMART TV DEAUTH";
+    case FILTER_AMAZON:    return "AMAZON DEAUTH";
     default:               return "CAMERA DEAUTH";
   }
 }
@@ -765,6 +855,7 @@ void applyFilter(uint8_t f) {
     case FILTER_BABY:      t = "BABY CAM SCAN"; break;
     case FILTER_LISTENING: t = "LISTENING DEVS"; break;
     case FILTER_TV:        t = "SMART TV SCAN"; break;
+    case FILTER_AMAZON:    t = "AMAZON DEVICES"; break;
     default:               t = "CAMERA CANDIDATES"; break;
   }
   strlcpy(activeTitle, t, sizeof(activeTitle));
@@ -929,6 +1020,15 @@ void drawDeauthList(uint8_t selected) {
   #endif
 }
 
+// A channel we can tune to and inject a deauth on. The firmware is dual-band
+// (dual_band_channels covers 2.4 GHz 1-14 and 5 GHz 32-177), so a target seen
+// on 5 GHz must NOT be rejected the way the original 2.4 GHz-only code did --
+// that silently produced an empty plan for a 5 GHz device, so a targeted deauth
+// "did nothing" while a whole-AP broadcast on the same channel still worked.
+inline bool isDeauthChannel(uint8_t ch) {
+  return (ch >= 1 && ch <= 14) || (ch >= 32 && ch <= 177);
+}
+
 bool isWholeAp(const Detection& item) {
   return memcmp(item.addressBytes, item.bssid, 6) == 0;
 }
@@ -941,7 +1041,7 @@ bool sameLink(const DeauthLink& left, const DeauthLink& right) {
 }
 
 bool addDetectionToPlan(const Detection& item, DeauthTarget& plan) {
-  if (!item.hasBssid || item.channel < 1 || item.channel > 14 ||
+  if (!item.hasBssid || !isDeauthChannel(item.channel) ||
       plan.count >= MAX_DEAUTH_TARGETS)
     return false;
 
@@ -970,7 +1070,7 @@ bool hasClientForBssid(const Detection* snapshot, uint8_t count,
   for (uint8_t index = 0; index < count; index++) {
     const Detection& item = snapshot[index];
     if (strcmp(item.vendor, vendor) == 0 && item.hasBssid &&
-        item.channel >= 1 && item.channel <= 14 && !isWholeAp(item) &&
+        isDeauthChannel(item.channel) && !isWholeAp(item) &&
         memcmp(item.bssid, bssid, sizeof(item.bssid)) == 0)
       return true;
   }
@@ -1030,7 +1130,7 @@ bool hasClientBehind(const Detection* snapshot, uint8_t count,
                      const uint8_t* bssid) {
   for (uint8_t index = 0; index < count; index++) {
     const Detection& item = snapshot[index];
-    if (item.hasBssid && item.channel >= 1 && item.channel <= 14 &&
+    if (item.hasBssid && isDeauthChannel(item.channel) &&
         !isWholeAp(item) &&
         memcmp(item.bssid, bssid, sizeof(item.bssid)) == 0)
       return true;
@@ -1090,7 +1190,7 @@ void drawDeauthScope(const Detection& item, const DeauthTarget& brandPlan,
   // Four options kept inside the top ~72px so they stay on the short dongle
   // panel (nbScreenH()==80 there); the address/footer below are visible on the
   // taller D-pad boards.
-  drawScopeOption(18, "This device (1)", scopeChoice == 0);
+  drawScopeOption(18, "This device (follow)", scopeChoice == 0);
   drawScopeOption(31, brandLine, scopeChoice == 1, brandAvailable);
   drawScopeOption(44, "This AP (all clients)", scopeChoice == 2);
   drawScopeOption(57, allLine, scopeChoice == 3);
@@ -1468,6 +1568,9 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
             target = allFoundPlan;
           else
             target = scopeChoice == 1 ? brandPlan : individualPlan;
+          // Scope 0 (single device) = lockdown/follow: chase this MAC across
+          // APs and bands rather than pinning to the one BSSID it was seen on.
+          target.follow = (scopeChoice == 0);
           choosingScope = false;
           preflighting = true;
           preflightIndex = 0;
@@ -1497,6 +1600,9 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
           target = allFoundPlan;
         else
           target = scopeChoice == 1 ? brandPlan : individualPlan;
+        // Scope 0 (single device) = lockdown/follow: chase this MAC across APs
+        // and bands rather than pinning to the one BSSID it was seen on.
+        target.follow = (scopeChoice == 0);
         choosingScope = false;
         preflighting = true;
         preflightIndex = 0;
@@ -1554,8 +1660,8 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
       const bool doSelect = r_btn.justPressed() && count > 0;
     #endif
     if (doSelect) {
-      if (uiSnapshot[selected].hasBssid && uiSnapshot[selected].channel >= 1 &&
-          uiSnapshot[selected].channel <= 14) {
+      if (uiSnapshot[selected].hasBssid &&
+          isDeauthChannel(uiSnapshot[selected].channel)) {
         pending = uiSnapshot[selected];
         buildDeauthPlan(uiSnapshot, count, pending, false, individualPlan);
         brandAvailable = strcmp(pending.vendor, "Camera") != 0;

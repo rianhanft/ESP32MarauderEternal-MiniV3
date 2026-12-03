@@ -18,7 +18,9 @@ enum DeviceClassFilter : uint8_t {
   FILTER_DOORBELL    = 1,  // doorbell-classed candidates only
   FILTER_BABY        = 2,  // baby-monitor-classed candidates only
   FILTER_LISTENING   = 3,  // always-listening / mic devices (smart speakers)
-  FILTER_TV          = 4   // smart TVs / streaming devices
+  FILTER_TV          = 4,  // smart TVs / streaming devices
+  FILTER_AMAZON      = 5   // vendor-scoped: ANY Amazon device (Echo, Fire TV,
+                           // Kindle, tablets) by OUI or SSID, across classes
 };
 
 struct DeauthLink {
@@ -41,6 +43,8 @@ struct DeauthTarget {
                      // confirmed an extra bulk-scope warning if set
   bool allFound;     // cross-AP sweep: every detected device of the class,
                      // regardless of which AP / network / vendor it sits on
+  bool follow;       // single-device lockdown: chase this MAC across APs/bands
+                     // (sniff-and-inject), instead of pinning to one BSSID
 };
 
 // Passively identifies Wi-Fi camera candidates from camera-specific OUIs,

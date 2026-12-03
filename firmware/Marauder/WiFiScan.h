@@ -122,6 +122,7 @@
 #define WIFI_SCAN_STATION 26
 #define WIFI_ATTACK_DEAUTH_TARGETED 27
 #define WIFI_ATTACK_CAMERA_DEAUTH 155   // Ported from Marauder Eternal
+#define WIFI_ATTACK_CAMERA_FOLLOW 156   // Single-device lockdown: chase one MAC across APs/bands
 #define WIFI_SCAN_ACTIVE_LIST_EAPOL 28
 #define WIFI_SCAN_SIG_STREN 29
 #define WIFI_SCAN_EVIL_PORTAL 30
@@ -414,6 +415,20 @@ class WiFiScan
     uint8_t camera_deauth_cursor = 0;
     uint8_t camera_deauth_view = 0;
     uint32_t camera_deauth_next_ui = 0;
+    // Single-device lockdown ("follow"): chase one MAC across APs/bands. The
+    // sniffer callback relocks onto wherever the target is heard; the main loop
+    // hammers that AP (unicast both ways + a short broadcast burst) and sweeps
+    // the dual-band table to re-find the target after it roams to a new AP/band.
+    uint8_t camera_follow_mac[6] = {0};
+    bool camera_follow_active = false;
+    bool camera_follow_seen = false;
+    uint8_t camera_follow_cur_channel = 0;
+    uint8_t camera_follow_bssid[6] = {0};
+    uint32_t camera_follow_last_ms = 0;
+    uint32_t camera_follow_hits = 0;
+    uint32_t camera_follow_next_ui = 0;
+    uint32_t camera_follow_hop_ms = 0;
+    uint8_t camera_follow_sweep_idx = 0;
     // Unified live attack status HUD (deauth, beacon spam, bad msg, sleep, ...).
     uint32_t attack_pkts_total = 0;   // cumulative frames sent this attack run
     uint32_t attack_start_ms = 0;     // millis() at attack start, for elapsed
@@ -874,6 +889,11 @@ class WiFiScan
     // Ported from Marauder Eternal: Camera Deauther (internal helpers).
     void sendCameraDeauthFrame(WiFiCameraDetector::DeauthLink& link);
     void drawCameraDeauthStatus();
+    // Single-device lockdown/follow (WIFI_ATTACK_CAMERA_FOLLOW).
+    void sendCameraFollowBurst(const uint8_t* mac, const uint8_t* bssid);
+    void drawCameraFollowStatus();
+    static void cameraFollowSnifferCallback(void* buf,
+                                            wifi_promiscuous_pkt_type_t type);
     // Unified live attack status HUD shown while a WiFi attack is transmitting.
     void drawAttackStatus();
     void sendEapolBagMsg1(uint8_t bssid[6], int channel, uint8_t mac[6], uint8_t sec = WIFI_SECURITY_WPA2);
