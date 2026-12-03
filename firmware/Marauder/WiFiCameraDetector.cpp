@@ -320,6 +320,30 @@ uint8_t eufyNetworkCount = 0;
 volatile uint32_t resultRevision = 0;
 volatile uint8_t scanChannel = 1;
 
+// Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the 5 GHz channels the C5
+// radio tunes. Mirrors WiFiScan::dual_band_channels. The old scan only hopped
+// 1-11, so a 5 GHz camera / TV was never heard and never appeared in the
+// picker -- "it never jumps to 5 GHz". advanceScanChannel() walks this whole
+// table so both bands are swept; a 5 GHz candidate can then be seen, selected,
+// and (via follow mode) chased.
+const uint8_t SCAN_CHANNELS[] = {
+  1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+  32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96,
+  100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+  149, 153, 157, 161, 165, 169, 173, 177};
+const uint8_t SCAN_CHANNELS_COUNT =
+    sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNELS[0]);
+uint8_t scanChannelIdx = 0;
+
+// Advance to the next channel in the dual-band set and tune the radio to it.
+// Returns the channel now selected (for the on-screen "Ch:" readout).
+inline uint8_t advanceScanChannel() {
+  scanChannelIdx = (scanChannelIdx + 1) % SCAN_CHANNELS_COUNT;
+  scanChannel = SCAN_CHANNELS[scanChannelIdx];
+  esp_wifi_set_channel(scanChannel, WIFI_SECOND_CHAN_NONE);
+  return scanChannel;
+}
+
 // Active class filter + header title for the current detector session. Set once
 // at the top of run()/selectDeauthTarget() via applyFilter(); the promiscuous
 // store stays unfiltered so a single passive scan can back every menu, and only
@@ -962,10 +986,18 @@ esp_err_t startPassiveScan() {
   esp_err_t error = esp_wifi_set_promiscuous_filter(&filter);
   if (error == ESP_OK)
     error = esp_wifi_set_promiscuous_rx_cb(promiscuousCallback);
+  #if defined(SOC_WIFI_SUPPORT_5G) && SOC_WIFI_SUPPORT_5G
+    // Let the radio tune to 5 GHz channels during the passive scan; without
+    // AUTO band mode esp_wifi_set_channel() to ch 36+ fails silently and the
+    // scan stays stuck on 2.4 GHz, so 5 GHz cameras/TVs are never discovered.
+    esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
+  #endif
   if (error == ESP_OK)
     error = esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
   if (error == ESP_OK)
     error = esp_wifi_set_promiscuous(true);
+  scanChannelIdx = 0;
+  scanChannel = 1;
   return error;
 }
 
@@ -1330,6 +1362,7 @@ void run(bool fromSerial, uint8_t classFilter) {
   uint32_t nextChannelHop = millis() + CHANNEL_DWELL_MS;
   uint32_t nextCamSerial = 0;
   scanChannel = 1;
+  scanChannelIdx = 0;
   #ifdef SINGLE_BUTTON_NAV
     NyanBoxInput::SingleButton sbState;   // BOOT: tap=next, hold=exit
   #endif
@@ -1354,8 +1387,7 @@ void run(bool fromSerial, uint8_t classFilter) {
 
     if (error == ESP_OK &&
         static_cast<int32_t>(millis() - nextChannelHop) >= 0) {
-      scanChannel = (scanChannel % 11) + 1;
-      esp_wifi_set_channel(scanChannel, WIFI_SECOND_CHAN_NONE);
+      advanceScanChannel();  // walk the dual-band set (2.4 + 5 GHz), not just 1-11
       nextChannelHop = millis() + CHANNEL_DWELL_MS;
     }
 
@@ -1463,6 +1495,7 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
   uint32_t nextRefresh = 0;
   uint32_t nextChannelHop = millis() + CHANNEL_DWELL_MS;
   scanChannel = 1;
+  scanChannelIdx = 0;
   bool accepted = false;
   #ifdef SINGLE_BUTTON_NAV
     NyanBoxInput::SingleButton sbState;   // BOOT: tap=cycle, hold=confirm/advance
@@ -1621,8 +1654,7 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
 
     if (error == ESP_OK &&
         static_cast<int32_t>(millis() - nextChannelHop) >= 0) {
-      scanChannel = (scanChannel % 11) + 1;
-      esp_wifi_set_channel(scanChannel, WIFI_SECOND_CHAN_NONE);
+      advanceScanChannel();  // walk the dual-band set (2.4 + 5 GHz), not just 1-11
       nextChannelHop = millis() + CHANNEL_DWELL_MS;
     }
 
