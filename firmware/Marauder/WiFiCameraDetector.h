@@ -19,8 +19,10 @@ enum DeviceClassFilter : uint8_t {
   FILTER_BABY        = 2,  // baby-monitor-classed candidates only
   FILTER_LISTENING   = 3,  // always-listening / mic devices (smart speakers)
   FILTER_TV          = 4,  // smart TVs / streaming devices
-  FILTER_AMAZON      = 5   // vendor-scoped: ANY Amazon device (Echo, Fire TV,
+  FILTER_AMAZON      = 5,  // vendor-scoped: ANY Amazon device (Echo, Fire TV,
                            // Kindle, tablets) by OUI or SSID, across classes
+  FILTER_PROJECTOR   = 6   // projectors & wireless-presentation / screen-cast
+                           // devices, by dedicated OUI or SSID signature
 };
 
 struct DeauthLink {

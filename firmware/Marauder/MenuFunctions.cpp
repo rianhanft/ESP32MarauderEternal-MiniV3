@@ -5519,6 +5519,13 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_AMAZON);
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "Projectors", TFTCYAN, SCANNERS, [this]() {
+        // Passive recon: projectors & wireless-presentation units (Barco,
+        // Christie, InFocus, wePresent, ScreenBeam, BenQ, ViewSonic by OUI;
+        // Epson/Optoma/casting dongles by setup-SSID signature). Receive-only.
+        WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_PROJECTOR);
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
       this->addNodes(menu, "Drone Remote ID", TFTORANGE, SCANNERS, [this]() {
         DroneRemoteID::run();                     // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
@@ -5613,6 +5620,13 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
             // tablets). The picker's scopes still apply -- one device (follow),
             // all Amazon, this AP, or all found.
             launchCameraDeauth(WiFiCameraDetector::FILTER_AMAZON);
+          });
+        this->addNodes(menu, "Deauth Projectors", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            // Projectors & wireless-presentation units (dedicated OUIs +
+            // Epson/Optoma/casting-dongle SSID signatures). Picker scopes
+            // apply -- one device (follow), all projectors, this AP, all found.
+            launchCameraDeauth(WiFiCameraDetector::FILTER_PROJECTOR);
           });
       }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {

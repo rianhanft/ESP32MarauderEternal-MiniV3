@@ -64,6 +64,7 @@ enum class CameraVendor : uint8_t {
   Google,
   Roku,
   Vizio,
+  Projector,
   Unknown
 };
 
@@ -83,7 +84,12 @@ enum class DeviceClass : uint8_t {
   // every class picker; reached only by the vendor-scoped FILTER_AMAZON. An
   // Amazon device whose SSID names it ("echo"/"fire tv") is still routed to
   // Listening/Tv by classify(), so this only holds OUI-only Amazon gear.
-  Other = 5
+  Other = 5,
+  // Projectors and wireless-presentation / screen-casting units (Barco
+  // ClickShare, Christie, InFocus, wePresent, ScreenBeam, Epson/BenQ/Optoma
+  // projectors, Miracast/EZCast dongles). Deauth-eligible; kept out of the
+  // camera picker and reached by FILTER_PROJECTOR.
+  Projector = 6
 };
 
 struct CameraOui {
@@ -245,6 +251,24 @@ constexpr CameraOui CAMERA_OUIS[] = {
   {0xC41CFF, CameraVendor::Vizio}, {0xCC95D7, CameraVendor::Vizio},
   {0xE838A0, CameraVendor::Vizio}, {0xF04FE0, CameraVendor::Vizio},
 
+  // Projectors & wireless-presentation systems. Only vendors whose WiFi OUI is
+  // dedicated to pro-AV / presentation gear (verified against the IEEE MA-L
+  // registry) -- so a MAC match means "a projector / presentation unit", not a
+  // printer or monitor. Mixed-use makers whose OUIs are dominated by other
+  // product lines (Epson = printers, generic casting dongles) are matched by
+  // SSID signature in classify() instead, never by blanket OUI. Actiontec is
+  // deliberately excluded (its OUIs are mostly ISP routers/gateways); only its
+  // spun-off ScreenBeam assignment is clean.
+  {0x0004A5, CameraVendor::Projector}, {0x000D0A, CameraVendor::Projector},  // Barco (NV / Projection Systems -- ClickShare)
+  {0x000063, CameraVendor::Projector},                                       // Barco Control Rooms
+  {0x001AD7, CameraVendor::Projector},                                       // Christie Digital Systems
+  {0x00E047, CameraVendor::Projector},                                       // InFocus
+  {0x4022ED, CameraVendor::Projector},                                       // Digital Projection Ltd
+  {0x00125F, CameraVendor::Projector},                                       // AWIND (wePresent / WiPG OEM)
+  {0xD4475A, CameraVendor::Projector},                                       // ScreenBeam (Miracast receivers)
+  {0x8065E9, CameraVendor::Projector},                                       // BenQ (projectors / InstaShow)
+  {0x000B14, CameraVendor::Projector},                                       // ViewSonic (projectors / smart displays)
+
   // Amazon Technologies Inc. -- the full set of IEEE MA-L assignments (pulled
   // from the IEEE OUI registry). Unlike the camera/Sonos/Roku/Vizio blocks
   // above, these prefixes are shared across Amazon's whole product line (Echo,
@@ -392,6 +416,7 @@ const char* vendorName(CameraVendor vendor) {
     case CameraVendor::Google: return "Google";
     case CameraVendor::Roku: return "Roku";
     case CameraVendor::Vizio: return "Vizio";
+    case CameraVendor::Projector: return "Projector";
     default: return "Camera";
   }
 }
@@ -423,6 +448,10 @@ DeviceClass vendorClass(CameraVendor vendor) {
     case CameraVendor::Roku:
     case CameraVendor::Vizio:
       return DeviceClass::Tv;
+    case CameraVendor::Projector:
+      // Dedicated projector / wireless-presentation OUIs (Barco, Christie,
+      // InFocus, wePresent/AWIND, ScreenBeam, etc.) imply a projector directly.
+      return DeviceClass::Projector;
     default:
       return DeviceClass::Camera;
   }
@@ -467,6 +496,22 @@ DeviceClass classify(CameraVendor vendor, const char* ssid) {
         strstr(lower, "samsung tv") || strstr(lower, "lg tv") ||
         strstr(lower, "bravia") || strstr(lower, "webos"))
       return DeviceClass::Tv;
+    // Projector / wireless-presentation / screen-cast setup-AP names. Brand
+    // tokens plus the common casting-dongle names. Catches projectors that
+    // broadcast a mirroring AP even when they have no dedicated OUI (Epson,
+    // Optoma, generic EZCast/Miracast units). Specific tokens only, so an
+    // ordinary home SSID is not swept in.
+    if (strstr(lower, "projector") || strstr(lower, "epson") ||
+        strstr(lower, "benq") || strstr(lower, "instashow") ||
+        strstr(lower, "optoma") || strstr(lower, "viewsonic") ||
+        strstr(lower, "infocus") || strstr(lower, "christie") ||
+        strstr(lower, "clickshare") || strstr(lower, "barco") ||
+        strstr(lower, "wepresent") || strstr(lower, "wipg") ||
+        strstr(lower, "screenbeam") || strstr(lower, "airtame") ||
+        strstr(lower, "airmedia") || strstr(lower, "ezcast") ||
+        strstr(lower, "mirascreen") || strstr(lower, "anycast") ||
+        strstr(lower, "miracast") || strstr(lower, "wecast"))
+      return DeviceClass::Projector;
   }
   return cls;
 }
@@ -514,6 +559,17 @@ CameraVendor vendorFromSsid(const char* ssid) {
       strstr(lower, "googlecast") || strstr(lower, "google home") ||
       strstr(lower, "googlehome") || strstr(lower, "google-home"))
     return CameraVendor::Google;
+  if (strstr(lower, "projector") || strstr(lower, "epson") ||
+      strstr(lower, "benq") || strstr(lower, "instashow") ||
+      strstr(lower, "optoma") || strstr(lower, "viewsonic") ||
+      strstr(lower, "infocus") || strstr(lower, "christie") ||
+      strstr(lower, "clickshare") || strstr(lower, "barco") ||
+      strstr(lower, "wepresent") || strstr(lower, "wipg") ||
+      strstr(lower, "screenbeam") || strstr(lower, "airtame") ||
+      strstr(lower, "airmedia") || strstr(lower, "ezcast") ||
+      strstr(lower, "mirascreen") || strstr(lower, "anycast") ||
+      strstr(lower, "miracast") || strstr(lower, "wecast"))
+    return CameraVendor::Projector;
   return CameraVendor::Unknown;
 }
 
@@ -810,13 +866,16 @@ bool classPasses(uint8_t deviceClass) {
       return deviceClass == static_cast<uint8_t>(DeviceClass::Listening);
     case FILTER_TV:
       return deviceClass == static_cast<uint8_t>(DeviceClass::Tv);
+    case FILTER_PROJECTOR:
+      return deviceClass == static_cast<uint8_t>(DeviceClass::Projector);
     case FILTER_CAMERAS_ALL:
     default:
       // Every camera-type candidate (cameras, doorbells, baby monitors); the
-      // listening, TV, and neutral (Amazon-by-OUI) classes have their own
-      // menus / vendor mode and are excluded here.
+      // listening, TV, projector, and neutral (Amazon-by-OUI) classes have
+      // their own menus / vendor mode and are excluded here.
       return deviceClass != static_cast<uint8_t>(DeviceClass::Listening) &&
              deviceClass != static_cast<uint8_t>(DeviceClass::Tv) &&
+             deviceClass != static_cast<uint8_t>(DeviceClass::Projector) &&
              deviceClass != static_cast<uint8_t>(DeviceClass::Other);
   }
 }
@@ -869,6 +928,7 @@ const char* deauthTitle() {
     case FILTER_LISTENING: return "LISTENER DEAUTH";
     case FILTER_TV:        return "SMART TV DEAUTH";
     case FILTER_AMAZON:    return "AMAZON DEAUTH";
+    case FILTER_PROJECTOR: return "PROJECTOR DEAUTH";
     default:               return "CAMERA DEAUTH";
   }
 }
@@ -883,6 +943,7 @@ void applyFilter(uint8_t f) {
     case FILTER_LISTENING: t = "LISTENING DEVS"; break;
     case FILTER_TV:        t = "SMART TV SCAN"; break;
     case FILTER_AMAZON:    t = "AMAZON DEVICES"; break;
+    case FILTER_PROJECTOR: t = "PROJECTOR SCAN"; break;
     default:               t = "CAMERA CANDIDATES"; break;
   }
   strlcpy(activeTitle, t, sizeof(activeTitle));
