@@ -11459,8 +11459,16 @@ void WiFiScan::drawCameraDeauthStatus() {
         (camera_deauth_targets.apOnly ? "  AP broadcast" : "  client link"), 2, 64, 1);
     display_obj.tft.drawString(String("Link OK:") + link.txSuccess + " F:" + link.txFailed, 2, 78, 1);
     display_obj.tft.drawString(String("Total OK:") + totalSuccess + " F:" + totalFailed, 2, 92, 1);
+    if (camera_deauth_targets.babyMonitor) {
+      display_obj.tft.setTextColor(TFT_ORANGE, TFT_BLACK);
+      display_obj.tft.drawString("Baby monitor target", 2, 106, 1);
+    }
     display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-    display_obj.tft.drawString("Touch:stop", 2, TFT_HEIGHT - 12, 1);
+    #ifdef SINGLE_BUTTON_NAV
+      display_obj.tft.drawString("Press C: stop", 2, TFT_HEIGHT - 12, 1);
+    #else
+      display_obj.tft.drawString("Touch/C: stop", 2, TFT_HEIGHT - 12, 1);
+    #endif
   #endif
 }
 // ===== end Camera Deauther ===================================================

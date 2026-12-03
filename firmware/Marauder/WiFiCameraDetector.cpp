@@ -57,7 +57,21 @@ enum class CameraVendor : uint8_t {
   Axis,
   Amcrest,
   Eufy,
+  Nanit,
+  iBaby,
   Unknown
+};
+
+// Device role a candidate is grouped under. A camera-type population is split
+// into three deauth-eligible classes; Listening is a passive recon class only.
+// Most OUIs are surveillance cameras, so Camera is the default. Baby monitors
+// are derived from their vendor (Nanit/iBaby) or an SSID signature; doorbells
+// are derived from an SSID signature because the big brands share camera OUIs.
+enum class DeviceClass : uint8_t {
+  Camera = 0,
+  Doorbell = 1,
+  BabyMonitor = 2,
+  Listening = 3
 };
 
 struct CameraOui {
@@ -75,6 +89,7 @@ struct Detection {
   int8_t rssi;
   uint8_t channel;
   uint8_t confidence;
+  uint8_t deviceClass;  // DeviceClass value; drives the per-menu class filter
   bool hasBssid;
   uint32_t lastSeen;
 };
@@ -165,7 +180,16 @@ constexpr CameraOui CAMERA_OUIS[] = {
   // reported with stronger evidence below.
   {0x8C8580, CameraVendor::Eufy}, {0x0417B6, CameraVendor::Eufy},
   {0x102CB1, CameraVendor::Eufy}, {0x90BFD9, CameraVendor::Eufy},
-  {0x2C8D48, CameraVendor::Eufy}
+  {0x2C8D48, CameraVendor::Eufy},
+
+  // WiFi (802.11) baby monitors with vendor-specific IEEE assignments. These
+  // two are the only modern baby-monitor brands with a clean, dedicated OUI;
+  // other brands (Owlet, Momcozy, Cubo, Miku, Eufy-baby) share chipset-vendor
+  // or parent-brand assignments and cannot be split out by MAC alone, so they
+  // are not listed here to avoid false baby-monitor matches. They are classed
+  // as baby monitors via vendorClass() below.
+  {0x44EA54, CameraVendor::Nanit},   // UDISENSE DBA NANIT
+  {0xB8B94E, CameraVendor::iBaby}    // Shenzhen iBaby Labs
 };
 
 // Allocated in PSRAM on first use (see ensureBuffers()) instead of internal
@@ -180,6 +204,13 @@ uint8_t eufyNetworks[MAX_EUFY_NETWORKS][6]{};
 uint8_t eufyNetworkCount = 0;
 volatile uint32_t resultRevision = 0;
 volatile uint8_t scanChannel = 1;
+
+// Active class filter + header title for the current detector session. Set once
+// at the top of run()/selectDeauthTarget() via applyFilter(); the promiscuous
+// store stays unfiltered so a single passive scan can back every menu, and only
+// the UI snapshot is narrowed to the requested class.
+uint8_t activeFilter = FILTER_CAMERAS_ALL;
+char activeTitle[20] = "CAMERA CANDIDATES";
 
 // Allocate the result/snapshot stores in PSRAM on first use (idempotent).
 // Detection is a POD zeroed on reset/insert, so zero-init is correct. Must be
@@ -212,8 +243,47 @@ const char* vendorName(CameraVendor vendor) {
     case CameraVendor::Axis: return "Axis";
     case CameraVendor::Amcrest: return "Amcrest";
     case CameraVendor::Eufy: return "Eufy";
+    case CameraVendor::Nanit: return "Nanit";
+    case CameraVendor::iBaby: return "iBaby";
     default: return "Camera";
   }
+}
+
+// The intrinsic device class implied by a vendor alone, before any SSID signal.
+// Only the dedicated baby-monitor brands map to a non-camera class here; every
+// surveillance-camera vendor stays Camera (doorbell/baby refinement from an
+// SSID happens in classify()).
+DeviceClass vendorClass(CameraVendor vendor) {
+  switch (vendor) {
+    case CameraVendor::Nanit:
+    case CameraVendor::iBaby:
+      return DeviceClass::BabyMonitor;
+    default:
+      return DeviceClass::Camera;
+  }
+}
+
+// Final device class for a candidate given its vendor and (optional) SSID. An
+// SSID naming "doorbell" or a baby-monitor token is a strong role signal that
+// refines the vendor-only guess, because the big camera brands reuse one OUI
+// pool across cameras and doorbells.
+DeviceClass classify(CameraVendor vendor, const char* ssid) {
+  DeviceClass cls = vendorClass(vendor);
+  if (ssid && ssid[0] != '\0') {
+    char lower[33]{};
+    size_t index = 0;
+    for (; index < sizeof(lower) - 1 && ssid[index] != '\0'; index++)
+      lower[index] = tolower(static_cast<unsigned char>(ssid[index]));
+    if (strstr(lower, "doorbell") || strstr(lower, "door bell") ||
+        strstr(lower, "chime"))
+      return DeviceClass::Doorbell;
+    if (strstr(lower, "baby") || strstr(lower, "nanit") ||
+        strstr(lower, "ibaby") || strstr(lower, "monitor") ||
+        strstr(lower, "cubo") || strstr(lower, "owlet") ||
+        strstr(lower, "miku") || strstr(lower, "nursery"))
+      return DeviceClass::BabyMonitor;
+  }
+  return cls;
 }
 
 CameraVendor vendorFromMac(const uint8_t* address) {
@@ -246,6 +316,8 @@ CameraVendor vendorFromSsid(const char* ssid) {
   if (strstr(lower, "amcrest")) return CameraVendor::Amcrest;
   if (strstr(lower, "eufy")) return CameraVendor::Eufy;
   if (strstr(lower, "axis")) return CameraVendor::Axis;
+  if (strstr(lower, "nanit")) return CameraVendor::Nanit;
+  if (strstr(lower, "ibaby")) return CameraVendor::iBaby;
   return CameraVendor::Unknown;
 }
 
@@ -284,6 +356,7 @@ bool validUnicastAddress(const uint8_t* address);
 void updateResult(const uint8_t* address, CameraVendor vendor,
                   const char* ssid, const char* evidence, int8_t rssi,
                   uint8_t channel, uint8_t confidence,
+                  DeviceClass cls = DeviceClass::Camera,
                   const uint8_t* bssid = nullptr) {
   if (!results) return;  // run() allocates the store before scanning starts
   char formattedAddress[18]{};
@@ -318,6 +391,11 @@ void updateResult(const uint8_t* address, CameraVendor vendor,
     }
     if (ssid && ssid[0] != '\0')
       strlcpy(results[index].ssid, ssid, sizeof(results[index].ssid));
+    // A non-camera class is a specific role signal (dedicated baby-monitor OUI
+    // or a doorbell/baby SSID); let it upgrade a prior plain-camera guess, but
+    // never downgrade a known doorbell/baby back to camera.
+    if (cls != DeviceClass::Camera)
+      results[index].deviceClass = static_cast<uint8_t>(cls);
     results[index].rssi = rssi;
     results[index].channel = channel;
     results[index].lastSeen = millis();
@@ -419,7 +497,8 @@ void correlateEufyClient(const uint8_t* payload, uint16_t length,
   if (bssid && station && knownEufyNetwork(bssid) &&
       memcmp(station, bssid, 6) != 0 && validUnicastAddress(station)) {
     updateResult(station, CameraVendor::Eufy, "<hidden>",
-                 "HomeBase link", rssi, channel, CONFIDENCE_HIGH, bssid);
+                 "HomeBase link", rssi, channel, CONFIDENCE_HIGH,
+                 DeviceClass::Camera, bssid);
   }
 }
 
@@ -468,7 +547,7 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
     updateResult(transmitter, ouiVendor, nullptr,
                  ouiVendor == CameraVendor::Eufy ? "Eufy OUI" : "IEEE OUI",
                  packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
-                 CONFIDENCE_MEDIUM, bssid);
+                 CONFIDENCE_MEDIUM, vendorClass(ouiVendor), bssid);
   }
 
   // Downlink data and management responses place a client in Address 1, so
@@ -479,7 +558,7 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
       updateResult(station, stationVendor, nullptr,
                    stationVendor == CameraVendor::Eufy ? "Eufy OUI" : "IEEE OUI",
                    packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
-                   CONFIDENCE_MEDIUM, bssid);
+                   CONFIDENCE_MEDIUM, vendorClass(stationVendor), bssid);
     }
   }
 
@@ -497,12 +576,21 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
         rememberEufyNetwork(bssid);
         updateResult(bssid, CameraVendor::Eufy, "<hidden>", "Hidden+OUI",
                      packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
-                     CONFIDENCE_HIGH, bssid);
+                     CONFIDENCE_HIGH, DeviceClass::Camera, bssid);
       }
-      if (ssidVendor != CameraVendor::Unknown) {
-        updateResult(bssid, ssidVendor, ssid, "SSID pattern",
+      // A known brand SSID, OR a generic doorbell/baby-monitor name even with
+      // no recognizable brand, registers the AP so the doorbell/baby menus can
+      // surface it. classify() decides the role from the SSID text.
+      const DeviceClass ssidClass = hidden ? DeviceClass::Camera :
+          classify(ssidVendor, ssid);
+      if (ssidVendor != CameraVendor::Unknown ||
+          ssidClass != DeviceClass::Camera) {
+        updateResult(bssid, ssidVendor, ssid,
+                     ssidClass == DeviceClass::Doorbell ? "SSID doorbell" :
+                     (ssidClass == DeviceClass::BabyMonitor ? "SSID baby" :
+                      "SSID pattern"),
                      packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
-                     CONFIDENCE_MEDIUM, bssid);
+                     CONFIDENCE_MEDIUM, ssidClass, bssid);
       }
     }
   }
@@ -511,13 +599,35 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
                       packet->rx_ctrl.rssi, packet->rx_ctrl.channel);
 }
 
+bool classPasses(uint8_t deviceClass) {
+  switch (activeFilter) {
+    case FILTER_DOORBELL:
+      return deviceClass == static_cast<uint8_t>(DeviceClass::Doorbell);
+    case FILTER_BABY:
+      return deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
+    case FILTER_LISTENING:
+      return deviceClass == static_cast<uint8_t>(DeviceClass::Listening);
+    case FILTER_CAMERAS_ALL:
+    default:
+      // Every camera-type candidate (cameras, doorbells, baby monitors); the
+      // passive-only listening class is never shown in a deauth picker.
+      return deviceClass != static_cast<uint8_t>(DeviceClass::Listening);
+  }
+}
+
+// Copies only the results matching the active class filter into the snapshot,
+// returning the filtered count. All UI and plan code works off this view, so
+// navigation bounds and "all brand" grouping stay inside the chosen class.
 uint8_t copyResults(Detection* output) {
   if (!results || !output) return 0;
+  uint8_t out = 0;
   portENTER_CRITICAL(&resultMux);
-  const uint8_t count = resultCount;
-  memcpy(output, results, sizeof(Detection) * count);
+  for (uint8_t i = 0; i < resultCount && out < MAX_RESULTS; i++) {
+    if (classPasses(results[i].deviceClass))
+      output[out++] = results[i];
+  }
   portEXIT_CRITICAL(&resultMux);
-  return count;
+  return out;
 }
 
 void resetResults() {
@@ -536,8 +646,30 @@ void drawHeader() {
   display_obj.tft.setTextDatum(TC_DATUM);
   display_obj.tft.setTextSize(1);
   display_obj.tft.setTextColor(TFT_CYAN, TFT_NAVY);
-  display_obj.tft.drawString("CAMERA CANDIDATES", nbScreenW() / 2, 4, 1);
+  display_obj.tft.drawString(activeTitle, nbScreenW() / 2, 4, 1);
   display_obj.tft.setTextDatum(TL_DATUM);
+}
+
+// Red-header title for the deauth picker, matching the launching menu.
+const char* deauthTitle() {
+  switch (activeFilter) {
+    case FILTER_DOORBELL: return "DOORBELL DEAUTH";
+    case FILTER_BABY:     return "BABY CAM DEAUTH";
+    default:              return "CAMERA DEAUTH";
+  }
+}
+
+// Set the active class filter and the passive-list header title for this run.
+void applyFilter(uint8_t f) {
+  activeFilter = f;
+  const char* t;
+  switch (f) {
+    case FILTER_DOORBELL:  t = "DOORBELL SCAN"; break;
+    case FILTER_BABY:      t = "BABY CAM SCAN"; break;
+    case FILTER_LISTENING: t = "LISTENING DEVS"; break;
+    default:               t = "CAMERA CANDIDATES"; break;
+  }
+  strlcpy(activeTitle, t, sizeof(activeTitle));
 }
 
 void drawList(uint8_t selected) {
@@ -663,11 +795,11 @@ void drawDeauthList(uint8_t selected) {
   display_obj.tft.setTextDatum(TC_DATUM);
   display_obj.tft.setTextSize(1);
   display_obj.tft.setTextColor(TFT_WHITE, TFT_RED);
-  display_obj.tft.drawString("CAMERA DEAUTH", nbScreenW() / 2, 4, 1);
+  display_obj.tft.drawString(deauthTitle(), nbScreenW() / 2, 4, 1);
   display_obj.tft.setTextDatum(TL_DATUM);
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.setCursor(2, 18);
-  display_obj.tft.printf("Found:%u Ch:%u R:scope", count, scanChannel);
+  display_obj.tft.printf("Found:%u Ch:%u", count, scanChannel);
 
   uint8_t start = 0;
   if (selected >= VISIBLE_ROWS)
@@ -692,7 +824,11 @@ void drawDeauthList(uint8_t selected) {
   }
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   display_obj.tft.setCursor(2, nbScreenH() - 9);
-  display_obj.tft.print(F("Center: exit"));
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.print(F("Tap:next  Hold:pick/exit"));
+  #else
+    display_obj.tft.print(F("U/D:move  R:pick  C:exit"));
+  #endif
 }
 
 bool isWholeAp(const Detection& item) {
@@ -749,6 +885,8 @@ void buildDeauthPlan(const Detection* snapshot, uint8_t count,
   memset(&plan, 0, sizeof(plan));
   snprintf(plan.vendor, sizeof(plan.vendor), "%s", selected.vendor);
   plan.sameBrand = sameBrand;
+  plan.babyMonitor =
+      selected.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
 
   if (!sameBrand) {
     addDetectionToPlan(selected, plan);
@@ -783,6 +921,8 @@ void buildApScopePlan(const Detection& selected, DeauthTarget& plan) {
   plan.count = 1;
   plan.includesApScope = true;
   plan.apOnly = true;
+  plan.babyMonitor =
+      selected.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
 }
 
 void drawScopeOption(int16_t y, const String& label, bool selected,
@@ -818,9 +958,14 @@ void drawDeauthScope(const Detection& item, const DeauthTarget& brandPlan,
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.drawString(item.address, 2, 67, 1);
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  display_obj.tft.drawString("Up/Down: scope", 2, 84, 1);
-  display_obj.tft.drawString("Center: continue", 2, 98, 1);
-  display_obj.tft.drawString("Left: cancel", 2, 112, 1);
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.drawString("Tap: change scope", 2, 84, 1);
+    display_obj.tft.drawString("Hold: continue", 2, 98, 1);
+  #else
+    display_obj.tft.drawString("Up/Down: scope", 2, 84, 1);
+    display_obj.tft.drawString("Center: continue", 2, 98, 1);
+    display_obj.tft.drawString("Left: cancel", 2, 112, 1);
+  #endif
 }
 
 void drawDeauthConfirm(const DeauthTarget& plan) {
@@ -841,11 +986,52 @@ void drawDeauthConfirm(const DeauthTarget& plan) {
   display_obj.tft.drawString(plan.apOnly ? "Affects ALL AP clients" :
                              (plan.includesApScope ? "Includes AP scope" :
                               "Client links only"), 2, 64, 1);
-  display_obj.tft.setTextColor(TFT_RED, TFT_BLACK);
-  display_obj.tft.drawString("Runs until manual exit", 2, 81, 1);
+  if (plan.babyMonitor) {
+    display_obj.tft.setTextColor(TFT_ORANGE, TFT_BLACK);
+    display_obj.tft.drawString("! Baby monitor target", 2, 81, 1);
+  } else {
+    display_obj.tft.setTextColor(TFT_RED, TFT_BLACK);
+    display_obj.tft.drawString("Runs until manual exit", 2, 81, 1);
+  }
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  display_obj.tft.drawString("Center:start", 2, 99, 1);
-  display_obj.tft.drawString("Left:cancel", 2, 113, 1);
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.drawString("Hold: FIRE", 2, 99, 1);
+    display_obj.tft.drawString("Tap: cancel", 2, 113, 1);
+  #else
+    display_obj.tft.drawString("Center:start", 2, 99, 1);
+    display_obj.tft.drawString("Left:cancel", 2, 113, 1);
+  #endif
+}
+
+// Extra gate shown only when a bulk scope (whole AP, or every device of a
+// brand) is aimed at a baby monitor. A single-target baby-monitor deauth does
+// not trigger this; a bulk one can knock a real infant monitor offline in a
+// neighboring unit, so it takes a second, deliberate confirmation.
+void drawBabyBulkWarning(const DeauthTarget& plan) {
+  display_obj.tft.fillScreen(TFT_BLACK);
+  display_obj.tft.fillRect(0, 0, nbScreenW(), HEADER_HEIGHT, TFT_ORANGE);
+  display_obj.tft.setTextDatum(TC_DATUM);
+  display_obj.tft.setTextSize(1);
+  display_obj.tft.setTextColor(TFT_BLACK, TFT_ORANGE);
+  display_obj.tft.drawString("BABY MONITOR - BULK", nbScreenW() / 2, 4, 1);
+  display_obj.tft.setTextDatum(TL_DATUM);
+  display_obj.tft.setTextWrap(true);
+  display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  display_obj.tft.setCursor(2, 20);
+  display_obj.tft.print(F("This will knock offline EVERY matching baby "
+                          "monitor in range - which may include a real "
+                          "infant monitor nearby, not just yours."));
+  display_obj.tft.setTextWrap(false);
+  display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  display_obj.tft.drawString(String("Targets: ") + plan.count, 2, 74, 1);
+  display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.drawString("Hold: confirm bulk", 2, 98, 1);
+    display_obj.tft.drawString("Tap: cancel", 2, 112, 1);
+  #else
+    display_obj.tft.drawString("Center: confirm bulk", 2, 98, 1);
+    display_obj.tft.drawString("Left: cancel", 2, 112, 1);
+  #endif
 }
 
 void drawDeauthPreflight(const DeauthTarget& plan, uint8_t selected) {
@@ -877,13 +1063,19 @@ void drawDeauthPreflight(const DeauthTarget& plan, uint8_t selected) {
   display_obj.tft.drawString("TX OK:0  FAIL:0", 2, 62, 1);
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   display_obj.tft.drawString("OK = driver accepted", 2, 78, 1);
-  display_obj.tft.drawString("Up/Down:browse C:auth", 2, 98, 1);
-  display_obj.tft.drawString("Left:scope", 2, 112, 1);
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.drawString("Tap: browse targets", 2, 98, 1);
+    display_obj.tft.drawString("Hold: continue", 2, 112, 1);
+  #else
+    display_obj.tft.drawString("Up/Down:browse C:auth", 2, 98, 1);
+    display_obj.tft.drawString("Left:scope", 2, 112, 1);
+  #endif
 }
 
 }  // namespace
 
-void run(bool fromSerial) {
+void run(bool fromSerial, uint8_t classFilter) {
+  applyFilter(classFilter);
   if (!ensureBuffers()) { showError("Out of memory for Camera Detector."); return; }
   releaseControls();
   resetResults();
@@ -925,10 +1117,12 @@ void run(bool fromSerial) {
       nextChannelHop = millis() + CHANNEL_DWELL_MS;
     }
 
-    uint8_t count = 0;
+    // Count only the candidates matching the active class filter, so D-pad /
+    // tap navigation never selects past the filtered list the user sees.
+    const uint8_t count = copyResults(uiSnapshot);
+    uint32_t revision = 0;
     portENTER_CRITICAL(&resultMux);
-    count = resultCount;
-    const uint32_t revision = resultRevision;
+    revision = resultRevision;
     portEXIT_CRITICAL(&resultMux);
 
     if (count == 0)
@@ -999,7 +1193,8 @@ void run(bool fromSerial) {
   display_obj.tft.setTextSize(1);
 }
 
-bool selectDeauthTarget(DeauthTarget& target) {
+bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
+  applyFilter(classFilter);
   memset(&target, 0, sizeof(target));
   if (!ensureBuffers()) { showError("Out of memory for Camera Detector."); return false; }
   releaseControls();
@@ -1010,6 +1205,7 @@ bool selectDeauthTarget(DeauthTarget& target) {
   bool choosingScope = false;
   bool preflighting = false;
   bool confirming = false;
+  bool babyAck = false;  // operator acknowledged the bulk baby-monitor warning
   uint8_t scopeChoice = 0;
   uint8_t preflightIndex = 0;
   bool brandAvailable = false;
@@ -1036,19 +1232,33 @@ bool selectDeauthTarget(DeauthTarget& target) {
       const NyanBoxInput::Event sbEv = NyanBoxInput::poll(c_btn, sbState);
     #endif
     if (confirming) {
+      // A bulk scope (whole AP, or every device of a brand) aimed at a baby
+      // monitor requires one more deliberate confirmation than a camera does.
+      const bool bulkBaby =
+          target.babyMonitor && (target.apOnly || target.count > 1);
       #ifdef SINGLE_BUTTON_NAV
-        if (sbEv == NyanBoxInput::HOLD) { accepted = true; break; }  // hold = FIRE
+        if (sbEv == NyanBoxInput::HOLD) {
+          if (bulkBaby && !babyAck) { babyAck = true; drawBabyBulkWarning(target); }
+          else { accepted = true; break; }                           // hold = FIRE
+        }
         else if (sbEv == NyanBoxInput::TAP) break;                   // tap  = cancel
       #else
       if (l_btn.justPressed()) {
         confirming = false;
+        babyAck = false;
         preflighting = true;
         drawDeauthPreflight(target, preflightIndex);
         releaseControls();
       }
       else if (c_btn.justPressed()) {
-        accepted = true;
-        break;
+        if (bulkBaby && !babyAck) {
+          babyAck = true;
+          drawBabyBulkWarning(target);
+          releaseControls();
+        } else {
+          accepted = true;
+          break;
+        }
       }
       #endif
       delay(5);
@@ -1064,6 +1274,7 @@ bool selectDeauthTarget(DeauthTarget& target) {
         else if (sbEv == NyanBoxInput::HOLD) {                    // hold = continue
           preflighting = false;
           confirming = true;
+          babyAck = false;
           drawDeauthConfirm(target);
         }
       #else
@@ -1087,6 +1298,7 @@ bool selectDeauthTarget(DeauthTarget& target) {
       else if (c_btn.justPressed()) {
         preflighting = false;
         confirming = true;
+        babyAck = false;
         drawDeauthConfirm(target);
         releaseControls();
       }
@@ -1238,8 +1450,8 @@ bool selectDeauthTarget(DeauthTarget& target) {
 #else
 
 namespace WiFiCameraDetector {
-void run(bool) {}
-bool selectDeauthTarget(DeauthTarget&) { return false; }
+void run(bool, uint8_t) {}
+bool selectDeauthTarget(DeauthTarget&, uint8_t) { return false; }
 }
 
 #endif

@@ -7,6 +7,19 @@ namespace WiFiCameraDetector {
 
 constexpr uint8_t MAX_DEAUTH_TARGETS = 32;
 
+// Selects which detected device class a detector run operates on. The default
+// (0) preserves the original behavior: every camera-type candidate is shown.
+// Doorbell and baby-monitor are subsets of the camera-type population split out
+// so an operator can scope a scan to one class. Listening is a passive-only
+// recon class (smart speakers / mic-equipped devices) and is never a deauth
+// target.
+enum DeviceClassFilter : uint8_t {
+  FILTER_CAMERAS_ALL = 0,  // every camera-type candidate (original behavior)
+  FILTER_DOORBELL    = 1,  // doorbell-classed candidates only
+  FILTER_BABY        = 2,  // baby-monitor-classed candidates only
+  FILTER_LISTENING   = 3   // always-listening / mic devices (recon, no deauth)
+};
+
 struct DeauthLink {
   uint8_t camera[6];
   uint8_t bssid[6];
@@ -23,6 +36,8 @@ struct DeauthTarget {
   bool sameBrand;
   bool includesApScope;
   bool apOnly;
+  bool babyMonitor;  // selected device was classed as a baby monitor; the
+                     // operator confirmed an extra bulk-scope warning if set
 };
 
 // Passively identifies Wi-Fi camera candidates from camera-specific OUIs,
@@ -32,12 +47,17 @@ struct DeauthTarget {
 // fromSerial = launched over the serial CLI (web remote): stream the candidate
 // list to Serial every ~2s and exit on any serial input (web Stop). On-device
 // launches pass false and behave exactly as before.
-void run(bool fromSerial = false);
+// classFilter restricts the visible candidate list to one DeviceClassFilter
+// value; the default shows every camera-type candidate, as before.
+void run(bool fromSerial = false, uint8_t classFilter = FILTER_CAMERAS_ALL);
 
-// Passively discovers camera candidates and asks the operator to select either
-// one candidate or all link-ready candidates of the same detected brand, then
-// explicitly confirm the scope. No frame is transmitted by this function.
-bool selectDeauthTarget(DeauthTarget& target);
+// Passively discovers candidates of the requested class and asks the operator
+// to select either one candidate or all link-ready candidates of the same
+// detected brand, then explicitly confirm the scope. A bulk scope on a
+// baby-monitor-classed target requires an extra confirmation. No frame is
+// transmitted by this function.
+bool selectDeauthTarget(DeauthTarget& target,
+                        uint8_t classFilter = FILTER_CAMERAS_ALL);
 
 }  // namespace WiFiCameraDetector
 

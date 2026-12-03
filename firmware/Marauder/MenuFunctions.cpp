@@ -5535,28 +5535,46 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
       this->addNodes(menu, text09, TFTLIGHTGREY, 0, [this]() {
         this->changeMenu(nyanAttackMenu.parentMenu, true);
       });
-      this->addNodes(menu, "Camera Deauther", TFTRED, DEAUTH_SNIFF, [this]() {
-        // Ported from Marauder Eternal: deauth confirmed camera links.
+      {
+        // Ported from Marauder Eternal, extended: one passive camera/monitor
+        // picker behind three class-scoped entry points. Inside each, the
+        // picker's own scope selector still offers this-device / all-of-brand /
+        // this-AP, so every menu can hit one, a brand, or all of its class.
+        // The target buffer is shared because only one picker runs at a time.
         static WiFiCameraDetector::DeauthTarget target{};
-        if (!WiFiCameraDetector::selectDeauthTarget(target)) {
-          #if defined(MARAUDER_T_DONGLE_C5)
-            // A full tft.init() re-runs SPI.begin() and crashes the dongle (the
-            // TFT shares the SPI bus with the SD card) -- which left the screen
-            // black after backing out of camera/drone target selection. Light
-            // restore instead, matching the attack-exit path.
-            display_obj.tft.setRotation(SCREEN_ORIENTATION);
-            display_obj.clearScreen();
-          #else
-            display_obj.init();
-          #endif
-          this->changeMenu(&nyanAttackMenu, true);
-          return;
-        }
-        wifi_scan_obj.setCameraDeauthTargets(target);
-        display_obj.clearScreen();
-        this->drawStatusBar();
-        wifi_scan_obj.StartScan(WIFI_ATTACK_CAMERA_DEAUTH, TFT_RED);
-      });
+        auto launchCameraDeauth = [this](uint8_t classFilter) {
+          if (!WiFiCameraDetector::selectDeauthTarget(target, classFilter)) {
+            #if defined(MARAUDER_T_DONGLE_C5)
+              // A full tft.init() re-runs SPI.begin() and crashes the dongle
+              // (the TFT shares the SPI bus with the SD card) -- which left the
+              // screen black after backing out of target selection. Light
+              // restore instead, matching the attack-exit path.
+              display_obj.tft.setRotation(SCREEN_ORIENTATION);
+              display_obj.clearScreen();
+            #else
+              display_obj.init();
+            #endif
+            this->changeMenu(&nyanAttackMenu, true);
+            return;
+          }
+          wifi_scan_obj.setCameraDeauthTargets(target);
+          display_obj.clearScreen();
+          this->drawStatusBar();
+          wifi_scan_obj.StartScan(WIFI_ATTACK_CAMERA_DEAUTH, TFT_RED);
+        };
+        this->addNodes(menu, "Deauth All Cameras", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            launchCameraDeauth(WiFiCameraDetector::FILTER_CAMERAS_ALL);
+          });
+        this->addNodes(menu, "Deauth Doorbells", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            launchCameraDeauth(WiFiCameraDetector::FILTER_DOORBELL);
+          });
+        this->addNodes(menu, "Deauth Baby Cams", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            launchCameraDeauth(WiFiCameraDetector::FILTER_BABY);
+          });
+      }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {
         // Ported from Marauder Eternal: replay a captured Remote ID identity.
         DroneRemoteID::CapturedDrone target{};
