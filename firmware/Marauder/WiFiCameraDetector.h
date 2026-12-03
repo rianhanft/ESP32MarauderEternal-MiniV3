@@ -36,8 +36,10 @@ struct DeauthTarget {
   bool sameBrand;
   bool includesApScope;
   bool apOnly;
-  bool babyMonitor;  // selected device was classed as a baby monitor; the
-                     // operator confirmed an extra bulk-scope warning if set
+  bool babyMonitor;  // target set includes a baby monitor; the operator
+                     // confirmed an extra bulk-scope warning if set
+  bool allFound;     // cross-AP sweep: every detected device of the class,
+                     // regardless of which AP / network / vendor it sits on
 };
 
 // Passively identifies Wi-Fi camera candidates from camera-specific OUIs,

@@ -11456,7 +11456,7 @@ void WiFiScan::drawCameraDeauthStatus() {
     display_obj.tft.drawString(String("CAM ") + camera, 2, 36, 1);
     display_obj.tft.drawString(String("AP  ") + bssid, 2, 50, 1);
     display_obj.tft.drawString(String("CH ") + link.channel +
-        (camera_deauth_targets.apOnly ? "  AP broadcast" : "  client link"), 2, 64, 1);
+        ((link.destination[0] & 0x01) ? "  AP broadcast" : "  client link"), 2, 64, 1);
     display_obj.tft.drawString(String("Link OK:") + link.txSuccess + " F:" + link.txFailed, 2, 78, 1);
     display_obj.tft.drawString(String("Total OK:") + totalSuccess + " F:" + totalFailed, 2, 92, 1);
     if (camera_deauth_targets.babyMonitor) {

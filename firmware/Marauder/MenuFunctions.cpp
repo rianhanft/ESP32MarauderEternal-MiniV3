@@ -5499,6 +5499,12 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WiFiCameraDetector::run();                // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "Listening Devices", TFTCYAN, SCANNERS, [this]() {
+        // Passive recon: smart speakers / voice assistants (Sonos by OUI;
+        // Echo/Nest by setup-SSID signature). Receive-only, no transmit.
+        WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_LISTENING);
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
       this->addNodes(menu, "Drone Remote ID", TFTORANGE, SCANNERS, [this]() {
         DroneRemoteID::run();                     // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
@@ -5573,6 +5579,10 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         this->addNodes(menu, "Deauth Baby Cams", TFTRED, DEAUTH_SNIFF,
           [launchCameraDeauth]() {
             launchCameraDeauth(WiFiCameraDetector::FILTER_BABY);
+          });
+        this->addNodes(menu, "Deauth Listening", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            launchCameraDeauth(WiFiCameraDetector::FILTER_LISTENING);
           });
       }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {
