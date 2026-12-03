@@ -556,6 +556,7 @@ void MenuFunctions::main(uint32_t currentTime)
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_DEAUTH_MANUAL) ||
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_DEAUTH_TARGETED) ||
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_CAMERA_DEAUTH) ||  // ported from Marauder Eternal
+          (wifi_scan_obj.currentScanMode == WIFI_ATTACK_CAMERA_FOLLOW) ||  // single-device lockdown
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_BAD_MSG_TARGETED) ||
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_BAD_MSG) ||
           (wifi_scan_obj.currentScanMode == WIFI_ATTACK_SLEEP) ||
@@ -730,6 +731,7 @@ void MenuFunctions::main(uint32_t currentTime)
             (wifi_scan_obj.currentScanMode == REMOTE_ID_SCAN_TARGET) ||
             (wifi_scan_obj.currentScanMode == WIFI_SCAN_CSI_MOTION) ||
             (wifi_scan_obj.currentScanMode == WIFI_ATTACK_CAMERA_DEAUTH) ||
+            (wifi_scan_obj.currentScanMode == WIFI_ATTACK_CAMERA_FOLLOW) ||  // single-device lockdown
             (wifi_scan_obj.currentScanMode == BT_SCAN_ANALYZER))
         {
           wifi_scan_obj.StartScan(WIFI_SCAN_OFF);

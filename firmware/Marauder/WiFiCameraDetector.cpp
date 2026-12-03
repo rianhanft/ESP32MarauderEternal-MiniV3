@@ -320,16 +320,19 @@ uint8_t eufyNetworkCount = 0;
 volatile uint32_t resultRevision = 0;
 volatile uint8_t scanChannel = 1;
 
-// Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the 5 GHz channels the C5
-// radio tunes. Mirrors WiFiScan::dual_band_channels. The old scan only hopped
-// 1-11, so a 5 GHz camera / TV was never heard and never appeared in the
-// picker -- "it never jumps to 5 GHz". advanceScanChannel() walks this whole
-// table so both bands are swept; a 5 GHz candidate can then be seen, selected,
-// and (via follow mode) chased.
+// Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the non-DFS 5 GHz channels
+// consumer gear actually uses (UNII-1 36-48 and UNII-3 149-177). The old scan
+// only hopped 1-11, so a 5 GHz camera / TV was never heard ("it never jumps to
+// 5 GHz"). The DFS block (52-144) is deliberately omitted: home APs avoid it
+// (radar-avoidance rules), so dwelling there just slowed the sweep. Trimming it
+// cuts a full pass from ~18s (51 ch) to ~9s (26 ch) with ~no real-world loss.
+// advanceScanChannel() walks this table so both bands are swept; a 5 GHz
+// candidate can then be seen, selected, and (via follow mode) chased. (Follow's
+// re-acquire sweep still uses the full dual_band_channels, incl. DFS, since its
+// 120 ms hop is already fast and breadth helps re-find a roamed target.)
 const uint8_t SCAN_CHANNELS[] = {
   1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-  32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96,
-  100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+  36, 40, 44, 48,
   149, 153, 157, 161, 165, 169, 173, 177};
 const uint8_t SCAN_CHANNELS_COUNT =
     sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNELS[0]);
