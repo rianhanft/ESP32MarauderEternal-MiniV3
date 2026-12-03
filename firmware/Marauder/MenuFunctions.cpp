@@ -5505,6 +5505,12 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_LISTENING);
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "Smart TVs", TFTCYAN, SCANNERS, [this]() {
+        // Passive recon: smart TVs / streamers (Roku & Vizio by OUI; Fire TV /
+        // Chromecast / Apple TV by setup-SSID signature). Receive-only.
+        WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_TV);
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
       this->addNodes(menu, "Drone Remote ID", TFTORANGE, SCANNERS, [this]() {
         DroneRemoteID::run();                     // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
@@ -5583,6 +5589,10 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         this->addNodes(menu, "Deauth Listening", TFTRED, DEAUTH_SNIFF,
           [launchCameraDeauth]() {
             launchCameraDeauth(WiFiCameraDetector::FILTER_LISTENING);
+          });
+        this->addNodes(menu, "Deauth TVs", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            launchCameraDeauth(WiFiCameraDetector::FILTER_TV);
           });
       }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {

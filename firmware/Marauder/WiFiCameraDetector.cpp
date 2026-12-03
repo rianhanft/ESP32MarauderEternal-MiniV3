@@ -62,6 +62,8 @@ enum class CameraVendor : uint8_t {
   Sonos,
   Amazon,
   Google,
+  Roku,
+  Vizio,
   Unknown
 };
 
@@ -74,7 +76,8 @@ enum class DeviceClass : uint8_t {
   Camera = 0,
   Doorbell = 1,
   BabyMonitor = 2,
-  Listening = 3
+  Listening = 3,
+  Tv = 4
 };
 
 struct CameraOui {
@@ -207,7 +210,29 @@ constexpr CameraOui CAMERA_OUIS[] = {
   {0x74CA60, CameraVendor::Sonos}, {0x7828CA, CameraVendor::Sonos},
   {0x804AF2, CameraVendor::Sonos}, {0x949F3E, CameraVendor::Sonos},
   {0xB8E937, CameraVendor::Sonos}, {0xC43875, CameraVendor::Sonos},
-  {0xF0F6C1, CameraVendor::Sonos}, {0xF85C24, CameraVendor::Sonos}
+  {0xF0F6C1, CameraVendor::Sonos}, {0xF85C24, CameraVendor::Sonos},
+
+  // Smart TVs / streaming devices (the "Tv" class). Roku and Vizio have
+  // dedicated vendor OUIs, so a match reliably means that brand's TV/streamer.
+  // Amazon Fire TV, Google Chromecast, and Apple TV are NOT listed by OUI --
+  // their prefixes are shared across each maker's whole product line (or, for
+  // Apple, with every iPhone/Mac) -- so they are detected via SSID signatures
+  // in classify() instead, never by a blanket OUI match.
+  {0x000D4B, CameraVendor::Roku}, {0xB0A737, CameraVendor::Roku},
+  {0x306A4F, CameraVendor::Roku}, {0x6092C8, CameraVendor::Roku},
+  {0x345E08, CameraVendor::Roku}, {0x5006F5, CameraVendor::Roku},
+  {0xEC9B75, CameraVendor::Roku}, {0xB0EE7B, CameraVendor::Roku},
+  {0x88DEA9, CameraVendor::Roku}, {0x080581, CameraVendor::Roku},
+  {0xD4BEDC, CameraVendor::Roku}, {0x544EF0, CameraVendor::Roku},
+
+  {0x00199D, CameraVendor::Vizio}, {0x006B9E, CameraVendor::Vizio},
+  {0x00BD3E, CameraVendor::Vizio}, {0x0C8B7D, CameraVendor::Vizio},
+  {0x14C67D, CameraVendor::Vizio}, {0x201BA5, CameraVendor::Vizio},
+  {0x24EE5D, CameraVendor::Vizio}, {0x2C641F, CameraVendor::Vizio},
+  {0x3C9BD6, CameraVendor::Vizio}, {0x80051F, CameraVendor::Vizio},
+  {0xA06A44, CameraVendor::Vizio}, {0xA48D3B, CameraVendor::Vizio},
+  {0xC41CFF, CameraVendor::Vizio}, {0xCC95D7, CameraVendor::Vizio},
+  {0xE838A0, CameraVendor::Vizio}, {0xF04FE0, CameraVendor::Vizio}
 };
 
 // Allocated in PSRAM on first use (see ensureBuffers()) instead of internal
@@ -266,6 +291,8 @@ const char* vendorName(CameraVendor vendor) {
     case CameraVendor::Sonos: return "Sonos";
     case CameraVendor::Amazon: return "Amazon";
     case CameraVendor::Google: return "Google";
+    case CameraVendor::Roku: return "Roku";
+    case CameraVendor::Vizio: return "Vizio";
     default: return "Camera";
   }
 }
@@ -280,13 +307,18 @@ DeviceClass vendorClass(CameraVendor vendor) {
     case CameraVendor::iBaby:
       return DeviceClass::BabyMonitor;
     case CameraVendor::Sonos:
+      // Always-listening / microphone-equipped class. Sonos arrives here via a
+      // dedicated OUI. Amazon/Google map to Listening too but only ever arrive
+      // via an SSID signature (they are not in the OUI table), so this never
+      // fires on a Fire TV, Kindle, Chromecast, or Pixel seen by its shared
+      // manufacturer OUI -- classify() routes a "fire tv"/"chromecast" SSID to
+      // the Tv class instead.
     case CameraVendor::Amazon:
     case CameraVendor::Google:
-      // Always-listening / microphone-equipped class. Sonos arrives here via a
-      // dedicated OUI; Amazon/Google only ever arrive via an SSID signature
-      // (they are not in the OUI table), so this never fires on a Fire TV,
-      // Kindle, Chromecast, or Pixel seen only by its shared manufacturer OUI.
       return DeviceClass::Listening;
+    case CameraVendor::Roku:
+    case CameraVendor::Vizio:
+      return DeviceClass::Tv;
     default:
       return DeviceClass::Camera;
   }
@@ -320,6 +352,17 @@ DeviceClass classify(CameraVendor vendor, const char* ssid) {
         strstr(lower, "nest audio") || strstr(lower, "nest mini") ||
         strstr(lower, "nest hub"))
       return DeviceClass::Listening;
+    // Smart TV / streaming setup-AP names. Specific tokens so an ordinary home
+    // SSID is not swept in.
+    if (strstr(lower, "roku") || strstr(lower, "vizio") ||
+        strstr(lower, "fire tv") || strstr(lower, "firetv") ||
+        strstr(lower, "fire-tv") || strstr(lower, "chromecast") ||
+        strstr(lower, "google cast") || strstr(lower, "googlecast") ||
+        strstr(lower, "apple tv") || strstr(lower, "appletv") ||
+        strstr(lower, "android tv") || strstr(lower, "smart tv") ||
+        strstr(lower, "samsung tv") || strstr(lower, "lg tv") ||
+        strstr(lower, "bravia") || strstr(lower, "webos"))
+      return DeviceClass::Tv;
   }
   return cls;
 }
@@ -357,10 +400,15 @@ CameraVendor vendorFromSsid(const char* ssid) {
   if (strstr(lower, "nanit")) return CameraVendor::Nanit;
   if (strstr(lower, "ibaby")) return CameraVendor::iBaby;
   if (strstr(lower, "sonos")) return CameraVendor::Sonos;
-  if (strstr(lower, "echo") || strstr(lower, "alexa"))
+  if (strstr(lower, "roku")) return CameraVendor::Roku;
+  if (strstr(lower, "vizio")) return CameraVendor::Vizio;
+  if (strstr(lower, "fire tv") || strstr(lower, "firetv") ||
+      strstr(lower, "fire-tv") || strstr(lower, "echo") ||
+      strstr(lower, "alexa"))
     return CameraVendor::Amazon;
-  if (strstr(lower, "google home") || strstr(lower, "googlehome") ||
-      strstr(lower, "google-home"))
+  if (strstr(lower, "chromecast") || strstr(lower, "google cast") ||
+      strstr(lower, "googlecast") || strstr(lower, "google home") ||
+      strstr(lower, "googlehome") || strstr(lower, "google-home"))
     return CameraVendor::Google;
   return CameraVendor::Unknown;
 }
@@ -651,11 +699,14 @@ bool classPasses(uint8_t deviceClass) {
       return deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
     case FILTER_LISTENING:
       return deviceClass == static_cast<uint8_t>(DeviceClass::Listening);
+    case FILTER_TV:
+      return deviceClass == static_cast<uint8_t>(DeviceClass::Tv);
     case FILTER_CAMERAS_ALL:
     default:
       // Every camera-type candidate (cameras, doorbells, baby monitors); the
-      // passive-only listening class is never shown in a deauth picker.
-      return deviceClass != static_cast<uint8_t>(DeviceClass::Listening);
+      // listening and TV classes have their own menus and are excluded here.
+      return deviceClass != static_cast<uint8_t>(DeviceClass::Listening) &&
+             deviceClass != static_cast<uint8_t>(DeviceClass::Tv);
   }
 }
 
@@ -700,6 +751,7 @@ const char* deauthTitle() {
     case FILTER_DOORBELL:  return "DOORBELL DEAUTH";
     case FILTER_BABY:      return "BABY CAM DEAUTH";
     case FILTER_LISTENING: return "LISTENER DEAUTH";
+    case FILTER_TV:        return "SMART TV DEAUTH";
     default:               return "CAMERA DEAUTH";
   }
 }
@@ -712,6 +764,7 @@ void applyFilter(uint8_t f) {
     case FILTER_DOORBELL:  t = "DOORBELL SCAN"; break;
     case FILTER_BABY:      t = "BABY CAM SCAN"; break;
     case FILTER_LISTENING: t = "LISTENING DEVS"; break;
+    case FILTER_TV:        t = "SMART TV SCAN"; break;
     default:               t = "CAMERA CANDIDATES"; break;
   }
   strlcpy(activeTitle, t, sizeof(activeTitle));

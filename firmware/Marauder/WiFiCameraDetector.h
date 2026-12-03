@@ -17,7 +17,8 @@ enum DeviceClassFilter : uint8_t {
   FILTER_CAMERAS_ALL = 0,  // every camera-type candidate (original behavior)
   FILTER_DOORBELL    = 1,  // doorbell-classed candidates only
   FILTER_BABY        = 2,  // baby-monitor-classed candidates only
-  FILTER_LISTENING   = 3   // always-listening / mic devices (recon, no deauth)
+  FILTER_LISTENING   = 3,  // always-listening / mic devices (smart speakers)
+  FILTER_TV          = 4   // smart TVs / streaming devices
 };
 
 struct DeauthLink {
