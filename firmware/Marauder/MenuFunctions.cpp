@@ -5602,10 +5602,10 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
           [launchCameraDeauth]() {
             launchCameraDeauth(WiFiCameraDetector::FILTER_DOORBELL);
           });
-        this->addNodes(menu, "Deauth Baby Cams", TFTRED, DEAUTH_SNIFF,
-          [launchCameraDeauth]() {
-            launchCameraDeauth(WiFiCameraDetector::FILTER_BABY);
-          });
+        // Baby-monitor deauth intentionally removed: this device will not
+        // target a baby monitor. Baby monitors are still classified so they can
+        // be actively excluded from every deauth plan (see classPasses /
+        // addDetectionToPlan), never attacked.
         this->addNodes(menu, "Deauth Listening", TFTRED, DEAUTH_SNIFF,
           [launchCameraDeauth]() {
             launchCameraDeauth(WiFiCameraDetector::FILTER_LISTENING);

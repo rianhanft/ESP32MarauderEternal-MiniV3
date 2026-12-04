@@ -861,7 +861,10 @@ bool classPasses(uint8_t deviceClass) {
     case FILTER_DOORBELL:
       return deviceClass == static_cast<uint8_t>(DeviceClass::Doorbell);
     case FILTER_BABY:
-      return deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor);
+      // Baby-monitor deauth has been removed. This filter is no longer launched
+      // by any menu; if it is ever reached it lists nothing, so no baby monitor
+      // can be picked as a target.
+      return false;
     case FILTER_LISTENING:
       return deviceClass == static_cast<uint8_t>(DeviceClass::Listening);
     case FILTER_TV:
@@ -870,12 +873,15 @@ bool classPasses(uint8_t deviceClass) {
       return deviceClass == static_cast<uint8_t>(DeviceClass::Projector);
     case FILTER_CAMERAS_ALL:
     default:
-      // Every camera-type candidate (cameras, doorbells, baby monitors); the
-      // listening, TV, projector, and neutral (Amazon-by-OUI) classes have
-      // their own menus / vendor mode and are excluded here.
+      // Every camera-type candidate (cameras, doorbells); the listening, TV,
+      // projector, and neutral (Amazon-by-OUI) classes have their own menus /
+      // vendor mode. Baby monitors are excluded too: with baby-monitor deauth
+      // removed, a baby device must never surface in this deauth picker where
+      // it could be selected or swept into an all-found / this-AP plan.
       return deviceClass != static_cast<uint8_t>(DeviceClass::Listening) &&
              deviceClass != static_cast<uint8_t>(DeviceClass::Tv) &&
              deviceClass != static_cast<uint8_t>(DeviceClass::Projector) &&
+             deviceClass != static_cast<uint8_t>(DeviceClass::BabyMonitor) &&
              deviceClass != static_cast<uint8_t>(DeviceClass::Other);
   }
 }
@@ -1137,6 +1143,12 @@ bool sameLink(const DeauthLink& left, const DeauthLink& right) {
 }
 
 bool addDetectionToPlan(const Detection& item, DeauthTarget& plan) {
+  // Baby monitors are never a deauth target. This device will not knock a baby
+  // monitor offline in ANY scope (single device, all-of-brand, or cross-AP
+  // sweep): every plan link is funnelled through here, so a baby-classed device
+  // is dropped before it can ever be added. (Deliberate safety choice.)
+  if (item.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor))
+    return false;
   if (!item.hasBssid || !isDeauthChannel(item.channel) ||
       plan.count >= MAX_DEAUTH_TARGETS)
     return false;
@@ -1204,6 +1216,12 @@ void buildDeauthPlan(const Detection* snapshot, uint8_t count,
 
 void buildApScopePlan(const Detection& selected, DeauthTarget& plan) {
   memset(&plan, 0, sizeof(plan));
+  // Never build a whole-AP broadcast scope around a baby monitor. (This path
+  // writes link[0] directly, bypassing addDetectionToPlan's guard, so it is
+  // enforced again here.) Leaves an empty (count==0) plan, which launches
+  // nothing.
+  if (selected.deviceClass == static_cast<uint8_t>(DeviceClass::BabyMonitor))
+    return;
   snprintf(plan.vendor, sizeof(plan.vendor), "%s", selected.vendor);
   memcpy(plan.links[0].camera, selected.addressBytes,
          sizeof(plan.links[0].camera));

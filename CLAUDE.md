@@ -85,5 +85,8 @@ BabyMonitor, Listening (smart speakers), Tv**. Menus in `MenuFunctions.cpp`
   OUI, to avoid knocking unrelated devices (Fire TV, Kindle, Chromecast, Pixel)
   offline.
 - Deauth scope selector: this device / all-of-brand / this AP / **all found
-  (cross-AP sweep)**. A **bulk** scope on a **baby monitor** requires an extra
-  confirmation (don't remove this guardrail).
+  (cross-AP sweep)**.
+- **Baby monitors are never a deauth target** (removed at the user's request).
+  Baby-classed devices are still detected but actively excluded from every
+  deauth plan: `classPasses` keeps them out of the picker and `addDetectionToPlan`
+  / `buildApScopePlan` drop them. Do **not** re-add a baby-monitor deauth path.

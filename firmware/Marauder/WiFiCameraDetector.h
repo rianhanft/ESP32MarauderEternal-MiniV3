@@ -9,14 +9,15 @@ constexpr uint8_t MAX_DEAUTH_TARGETS = 32;
 
 // Selects which detected device class a detector run operates on. The default
 // (0) preserves the original behavior: every camera-type candidate is shown.
-// Doorbell and baby-monitor are subsets of the camera-type population split out
-// so an operator can scope a scan to one class. Listening is a passive-only
-// recon class (smart speakers / mic-equipped devices) and is never a deauth
-// target.
+// Doorbell is a subset of the camera-type population split out so an operator
+// can scope a scan to one class. Listening (smart speakers / mic devices) and
+// baby monitors are never deauth targets: baby-monitor deauth has been removed
+// entirely, and baby-classed devices are actively excluded from every deauth
+// plan, so this device cannot be used to knock a baby monitor offline.
 enum DeviceClassFilter : uint8_t {
   FILTER_CAMERAS_ALL = 0,  // every camera-type candidate (original behavior)
   FILTER_DOORBELL    = 1,  // doorbell-classed candidates only
-  FILTER_BABY        = 2,  // baby-monitor-classed candidates only
+  FILTER_BABY        = 2,  // RETIRED: baby-monitor deauth removed; never launched
   FILTER_LISTENING   = 3,  // always-listening / mic devices (smart speakers)
   FILTER_TV          = 4,  // smart TVs / streaming devices
   FILTER_AMAZON      = 5,  // vendor-scoped: ANY Amazon device (Echo, Fire TV,
@@ -62,9 +63,9 @@ void run(bool fromSerial = false, uint8_t classFilter = FILTER_CAMERAS_ALL);
 
 // Passively discovers candidates of the requested class and asks the operator
 // to select either one candidate or all link-ready candidates of the same
-// detected brand, then explicitly confirm the scope. A bulk scope on a
-// baby-monitor-classed target requires an extra confirmation. No frame is
-// transmitted by this function.
+// detected brand, then explicitly confirm the scope. Baby monitors never
+// appear as targets and are excluded from every plan. No frame is transmitted
+// by this function.
 bool selectDeauthTarget(DeauthTarget& target,
                         uint8_t classFilter = FILTER_CAMERAS_ALL);
 
