@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>MarauderBox Web Flasher</title>
 <meta name="description" content="Flash MarauderBox firmware (ESP32-C5) to a Marauder V8 or Mini v3 straight from your browser over USB." />
+<link rel="icon" type="image/png" href="logo.png" />
 <!--
   esp-web-tools pinned to 10.5.2 (released 2026-11-12). ESP32-C5 flashing needs
   a build that bundles esptool-js >= 0.5.6; 10.2.1+ qualifies, so this is safe.
@@ -40,11 +41,13 @@
     display: inline-flex; align-items: center; gap: 10px;
     font-weight: 800; letter-spacing: .5px; font-size: 24px;
   }
+  /* MarauderBox cat-in-a-box emblem (from the firmware's CatLogo.h), filled
+     with the brand gradient via an alpha mask. */
   .logo .box {
-    display: inline-grid; place-items: center;
-    width: 34px; height: 34px; border-radius: 8px;
+    width: 42px; height: 48px; flex: 0 0 auto;
     background: linear-gradient(135deg, var(--accent), var(--accent-2));
-    color: #06202a; font-size: 20px;
+    -webkit-mask: url("logo.png") center / contain no-repeat;
+            mask: url("logo.png") center / contain no-repeat;
   }
   .logo .accent { color: var(--accent); }
   .tagline { color: var(--muted); margin-top: 8px; font-size: 14px; }
@@ -115,7 +118,7 @@
 <body>
 <div class="wrap">
   <header>
-    <div class="logo"><span class="box">▰</span> Marauder<span class="accent">Box</span></div>
+    <div class="logo"><span class="box" role="img" aria-label="MarauderBox logo"></span> Marauder<span class="accent">Box</span></div>
     <div class="tagline">Browser web flasher — ESP32-C5 · flash over USB, no software to install</div>
     <div class="ver" id="verChip">firmware v1.3.0</div>
   </header>
