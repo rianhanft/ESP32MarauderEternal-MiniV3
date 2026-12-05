@@ -1,0 +1,71 @@
+# Build the MarauderBox firmware and stage it into docs/firmware/ for the
+# GitHub Pages WEB flasher (docs/index.html + esp-web-tools).
+#
+# This is separate from build-flasher.yml, which builds the DESKTOP GUI flasher.
+#
+# IMPORTANT: GitHub Actions is OFF by default on this fork, so this workflow
+# will NOT run until Actions is enabled (repo Settings -> Actions -> General ->
+# "Allow all actions"). Until then, build locally and run scripts/stage_flasher.sh,
+# then commit docs/. This fork builds with arduino-cli via scripts/build.sh --
+# NOT PlatformIO.
+#
+# Builds V8 + Mini v3, stages the four flash parts per board into docs/firmware/,
+# and commits the refreshed bins back to the branch. Manual trigger only.
+name: build-web-flasher
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to build and update"
+        default: mini-stable-1.2.4
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref }}
+
+      - name: Install arduino-cli
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o /tmp/acli.tgz \
+            https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Linux_64bit.tar.gz
+          tar -xzf /tmp/acli.tgz -C "$HOME/.local/bin" arduino-cli
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install ESP32 core 3.3.4
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config add board_manager.additional_urls \
+            https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.4
+
+      - name: Build V8 + Mini v3
+        run: |
+          chmod +x scripts/build.sh scripts/stage_flasher.sh
+          scripts/build.sh V8      build/v8
+          scripts/build.sh MINI_V3 build/mini_v3
+
+      - name: Stage flasher bins into docs/firmware
+        run: scripts/stage_flasher.sh build/v8 build/mini_v3
+
+      - name: Commit refreshed bins
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/firmware
+          if git diff --cached --quiet; then
+            echo "No firmware changes to commit."
+          else
+            git commit -m "CI: refresh web-flasher bins (V8 + Mini v3)"
+            git push
+          fi

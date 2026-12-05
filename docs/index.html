@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MarauderBox Web Flasher</title>
+<meta name="description" content="Flash MarauderBox firmware (ESP32-C5) to a Marauder V8 or Mini v3 straight from your browser over USB." />
+<!--
+  esp-web-tools pinned to 10.5.2 (released 2026-11-12). ESP32-C5 flashing needs
+  a build that bundles esptool-js >= 0.5.6; 10.2.1+ qualifies, so this is safe.
+  Do NOT drop the version pin: an older esp-web-tools throws "Unknown chip" on C5.
+-->
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #11161f;
+    --panel-2: #161c28;
+    --border: #233047;
+    --text: #e6edf3;
+    --muted: #8b98ad;
+    --accent: #37e0c8;     /* cyan */
+    --accent-2: #ff4fa3;   /* magenta */
+    --danger: #ff5c6c;
+    --ok: #3fd07f;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background:
+      radial-gradient(1200px 600px at 50% -10%, #16233a 0%, transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 40px 16px 64px; }
+  header { text-align: center; margin-bottom: 28px; }
+  .logo {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-weight: 800; letter-spacing: .5px; font-size: 24px;
+  }
+  .logo .box {
+    display: inline-grid; place-items: center;
+    width: 34px; height: 34px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #06202a; font-size: 20px;
+  }
+  .logo .accent { color: var(--accent); }
+  .tagline { color: var(--muted); margin-top: 8px; font-size: 14px; }
+  .ver {
+    display: inline-block; margin-top: 10px; padding: 2px 10px;
+    border: 1px solid var(--border); border-radius: 999px;
+    color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 22px; margin-top: 18px;
+  }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.2px;
+       color: var(--muted); margin: 0 0 14px; font-weight: 700; }
+
+  .boards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 480px) { .boards { grid-template-columns: 1fr; } }
+  .board {
+    text-align: left; cursor: pointer; border: 1.5px solid var(--border);
+    background: var(--panel-2); border-radius: 12px; padding: 16px;
+    transition: border-color .15s, background .15s, transform .05s;
+    display: flex; gap: 12px; align-items: flex-start;
+  }
+  .board:hover { border-color: #33455f; }
+  .board:active { transform: translateY(1px); }
+  .board.sel { border-color: var(--accent); background: #10201f; }
+  .board .dot {
+    margin-top: 3px; width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid var(--border); flex: 0 0 auto;
+  }
+  .board.sel .dot { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 3px rgba(55,224,200,.18); }
+  .board .name { font-weight: 700; }
+  .board .meta { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+
+  .flash-area { margin-top: 22px; text-align: center; }
+  .hint { color: var(--muted); font-size: 13.5px; }
+  esp-web-install-button { --esp-tools-button-color: #06202a; }
+  esp-web-install-button[hidden] { display: none; }
+  .btn-fallback {
+    display: inline-block; padding: 11px 20px; border-radius: 10px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #06202a; font-weight: 800; border: 0;
+  }
+
+  .notice {
+    display: flex; gap: 10px; align-items: flex-start;
+    font-size: 13px; color: var(--muted);
+    border: 1px dashed var(--border); border-radius: 10px;
+    padding: 12px 14px; margin-top: 14px;
+  }
+  .notice b { color: var(--text); }
+  ul.steps { margin: 6px 0 0; padding-left: 18px; }
+  ul.steps li { margin: 3px 0; }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 480px) { .grid2 { grid-template-columns: 1fr; } }
+  .kv { background: var(--panel-2); border: 1px solid var(--border);
+        border-radius: 10px; padding: 12px 14px; }
+  .kv .k { color: var(--muted); font-size: 12px; }
+  .kv .v { font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+  footer { text-align: center; color: var(--muted); font-size: 12.5px; margin-top: 30px; }
+  a { color: var(--accent); }
+  .warn { color: var(--danger); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><span class="box">▰</span> Marauder<span class="accent">Box</span></div>
+    <div class="tagline">Browser web flasher — ESP32-C5 · flash over USB, no software to install</div>
+    <div class="ver" id="verChip">firmware v1.3.0</div>
+  </header>
+
+  <div class="card">
+    <h2>1 · Select your board</h2>
+    <div class="boards" id="boards">
+      <button class="board" data-manifest="manifest-v8.json" data-label="Marauder V8">
+        <span class="dot"></span>
+        <span>
+          <div class="name">Marauder V8</div>
+          <div class="meta">ESP32-C5 · 8&nbsp;MB · standard panel</div>
+        </span>
+      </button>
+      <button class="board" data-manifest="manifest-miniv3.json" data-label="Marauder Mini v3">
+        <span class="dot"></span>
+        <span>
+          <div class="name">Marauder Mini v3</div>
+          <div class="meta">ESP32-C5 · 8&nbsp;MB</div>
+        </span>
+      </button>
+    </div>
+
+    <div class="flash-area">
+      <h2 style="margin-top:22px">2 · Flash</h2>
+      <esp-web-install-button id="installer" hidden>
+        <button slot="activate" class="btn-fallback">⚡ Install MarauderBox</button>
+        <span slot="unsupported" class="warn">
+          This browser can’t flash. Use desktop <b>Chrome</b> or <b>Edge</b> (Web Serial).
+        </span>
+        <span slot="not-allowed" class="warn">
+          Flashing isn’t allowed here — open this page over <b>https</b> (or localhost).
+        </span>
+      </esp-web-install-button>
+      <p class="hint" id="pickHint">↑ Pick a board above to enable the Install button.</p>
+    </div>
+
+    <div class="notice">
+      <span>ⓘ</span>
+      <span>
+        <b>Before you start:</b>
+        <ul class="steps">
+          <li>Use desktop <b>Chrome</b> or <b>Edge</b> (Web Serial isn’t in Safari).</li>
+          <li>Plug the board in by <b>USB-C</b>. Close any serial monitor / other flasher.</li>
+          <li>Click Install → pick the serial port → choose <b>Erase &amp; Install</b> for a clean flash.</li>
+          <li>If no port appears, hold <b>BOOT</b>, tap <b>RESET</b>, release BOOT, then retry.</li>
+        </ul>
+      </span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>What gets flashed</h2>
+    <div class="grid2">
+      <div class="kv"><div class="k">bootloader.bin</div><div class="v">0x2000</div></div>
+      <div class="kv"><div class="k">partitions.bin</div><div class="v">0x8000</div></div>
+      <div class="kv"><div class="k">boot_app0.bin</div><div class="v">0xE000</div></div>
+      <div class="kv"><div class="k">firmware.bin (app)</div><div class="v">0x10000</div></div>
+    </div>
+    <p class="hint" style="margin-top:12px">
+      Full 4-part clean install for ESP32-C5. Served same-origin from GitHub Pages, so no CORS.
+    </p>
+  </div>
+
+  <footer>
+    MarauderBox · fork of ESP32 Marauder Eternal · flasher powered by
+    <a href="https://esphome.github.io/esp-web-tools/" rel="noopener">esp-web-tools</a>.
+  </footer>
+</div>
+
+<script>
+  // Board selector -> point the single install button at the chosen manifest.
+  // esp-web-tools reads the `manifest` attribute when the button is clicked,
+  // so setting it on selection is enough (no reload needed).
+  (function () {
+    var boards = document.getElementById('boards');
+    var installer = document.getElementById('installer');
+    var hint = document.getElementById('pickHint');
+    boards.addEventListener('click', function (e) {
+      var btn = e.target.closest('.board');
+      if (!btn) return;
+      Array.prototype.forEach.call(boards.querySelectorAll('.board'), function (b) {
+        b.classList.toggle('sel', b === btn);
+      });
+      installer.setAttribute('manifest', btn.getAttribute('data-manifest'));
+      installer.removeAttribute('hidden');
+      hint.textContent = 'Selected: ' + btn.getAttribute('data-label') + ' — click Install.';
+    });
+  })();
+</script>
+</body>
+</html>
