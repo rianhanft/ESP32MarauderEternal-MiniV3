@@ -360,19 +360,21 @@ constexpr uint8_t MAX_AP_INFO = 64;
 ApInfo apInfoTable[MAX_AP_INFO];
 uint8_t apInfoCount = 0;
 
-// Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the non-DFS 5 GHz channels
-// consumer gear actually uses (UNII-1 36-48 and UNII-3 149-177). The old scan
-// only hopped 1-11, so a 5 GHz camera / TV was never heard ("it never jumps to
-// 5 GHz"). The DFS block (52-144) is deliberately omitted: home APs avoid it
-// (radar-avoidance rules), so dwelling there just slowed the sweep. Trimming it
-// cuts a full pass from ~18s (51 ch) to ~9s (26 ch) with ~no real-world loss.
-// advanceScanChannel() walks this table so both bands are swept; a 5 GHz
-// candidate can then be seen, selected, and (via follow mode) chased. (Follow's
-// re-acquire sweep still uses the full dual_band_channels, incl. DFS, since its
-// 120 ms hop is already fast and breadth helps re-find a roamed target.)
+// Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the FULL 5 GHz band,
+// including the DFS block (52-144). The old scan only hopped 1-11, so a 5 GHz
+// camera / TV was never heard ("it never jumps to 5 GHz"); a later pass trimmed
+// DFS for speed, but that silently hid the operator's OWN close-in gear: modern
+// routers routinely auto-select a DFS channel for 5 GHz, so a nearby camera / TV
+// on your own 5 GHz sat on a channel this sweep skipped -- you'd see neighbours'
+// 2.4 GHz devices but never your own. Receiving on DFS needs no radar-avoidance
+// (that rule is for TRANSMITTING), so a passive detector can dwell there freely.
+// A full pass is ~18s; breadth beats speed when the whole point is to find your
+// device. advanceScanChannel() walks this table so both bands are fully swept.
 const uint8_t SCAN_CHANNELS[] = {
   1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
   36, 40, 44, 48,
+  52, 56, 60, 64,
+  100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
   149, 153, 157, 161, 165, 169, 173, 177};
 const uint8_t SCAN_CHANNELS_COUNT =
     sizeof(SCAN_CHANNELS) / sizeof(SCAN_CHANNELS[0]);
