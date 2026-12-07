@@ -5526,6 +5526,15 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_PROJECTOR);
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "All Devices", TFTGREEN, SCANNERS, [this]() {
+        // Fingerprint-free: lists EVERY client on every AP (each row labelled
+        // by its network name), regardless of vendor. Use it to find a device
+        // that no OUI/SSID identifies -- e.g. a randomized-MAC Fire TV -- and
+        // to run the toggle test (power-cycle the device, watch its row drop
+        // and return). Receive-only.
+        WiFiCameraDetector::run(false, WiFiCameraDetector::FILTER_ALL);
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
       this->addNodes(menu, "Drone Remote ID", TFTORANGE, SCANNERS, [this]() {
         DroneRemoteID::run();                     // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
@@ -5627,6 +5636,15 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
             // Epson/Optoma/casting-dongle SSID signatures). Picker scopes
             // apply -- one device (follow), all projectors, this AP, all found.
             launchCameraDeauth(WiFiCameraDetector::FILTER_PROJECTOR);
+          });
+        this->addNodes(menu, "Deauth Any Device", TFTRED, DEAUTH_SNIFF,
+          [launchCameraDeauth]() {
+            // Fingerprint-free fallback: lists EVERY client on every AP (each
+            // row labelled by its network name), so a device that no OUI/SSID
+            // can identify -- e.g. a randomized-MAC Fire TV or camera -- can
+            // still be picked and deauthed. Scope is capped to this-device
+            // (follow) / this-AP; no brand or neighbourhood-wide sweep.
+            launchCameraDeauth(WiFiCameraDetector::FILTER_ALL);
           });
       }
       this->addNodes(menu, "Drone Spoof", TFTRED, ATTACKS, [this]() {

@@ -22,8 +22,14 @@ enum DeviceClassFilter : uint8_t {
   FILTER_TV          = 4,  // smart TVs / streaming devices
   FILTER_AMAZON      = 5,  // vendor-scoped: ANY Amazon device (Echo, Fire TV,
                            // Kindle, tablets) by OUI or SSID, across classes
-  FILTER_PROJECTOR   = 6   // projectors & wireless-presentation / screen-cast
+  FILTER_PROJECTOR   = 6,  // projectors & wireless-presentation / screen-cast
                            // devices, by dedicated OUI or SSID signature
+  FILTER_ALL         = 7   // EVERY client station on every AP, regardless of
+                           // vendor -- the fingerprint-free fallback for a
+                           // device (e.g. a randomized-MAC Fire TV / camera)
+                           // that no OUI or SSID signature can identify. Each
+                           // row shows the device's AP network name so the
+                           // operator can pick their own device by network.
 };
 
 struct DeauthLink {

@@ -430,6 +430,7 @@ const char* vendorName(CameraVendor vendor) {
     case CameraVendor::Roku: return "Roku";
     case CameraVendor::Vizio: return "Vizio";
     case CameraVendor::Projector: return "Projector";
+    case CameraVendor::Unknown: return "Device";   // Any-Device (FILTER_ALL) rows
     default: return "Camera";
   }
 }
@@ -890,6 +891,21 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
     }
   }
 
+  // "Any Device" fallback: record EVERY client<->AP pairing regardless of
+  // vendor, so an operator can target a device that no OUI/SSID can fingerprint
+  // (e.g. a Fire TV / camera using a randomized "private" MAC). Only runs in
+  // FILTER_ALL mode, so the normal fingerprint menus stay clean. Known-vendor
+  // stations are left to the blocks above (keeping their real class/vendor);
+  // this adds only the otherwise-unidentified ones, as the neutral Other class.
+  if (activeFilter == FILTER_ALL && station && bssid &&
+      validUnicastAddress(station) && validUnicastAddress(bssid) &&
+      memcmp(station, bssid, 6) != 0 &&
+      vendorFromMac(station) == CameraVendor::Unknown) {
+    updateResult(station, CameraVendor::Unknown, nullptr, "Station",
+                 packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
+                 CONFIDENCE_LOW, DeviceClass::Other, bssid);
+  }
+
   // SSIDs are only present in beacon (8) and probe-response (5) frames.
   if (frameType == 0 && (subtype == 8 || subtype == 5) && length >= 38) {
     char ssid[33]{};
@@ -948,6 +964,11 @@ bool classPasses(uint8_t deviceClass) {
       return deviceClass == static_cast<uint8_t>(DeviceClass::Tv);
     case FILTER_PROJECTOR:
       return deviceClass == static_cast<uint8_t>(DeviceClass::Projector);
+    case FILTER_ALL:
+      // Fingerprint-free: show every device on every AP. A fingerprinted baby
+      // monitor is still hidden here, and the plan builders drop any
+      // baby-classed device, so the baby-monitor guard holds in this mode too.
+      return deviceClass != static_cast<uint8_t>(DeviceClass::BabyMonitor);
     case FILTER_CAMERAS_ALL:
     default:
       // Every camera-type candidate (cameras, doorbells); the listening, TV,
@@ -1013,6 +1034,7 @@ const char* deauthTitle() {
     case FILTER_TV:        return "SMART TV DEAUTH";
     case FILTER_AMAZON:    return "AMAZON DEAUTH";
     case FILTER_PROJECTOR: return "PROJECTOR DEAUTH";
+    case FILTER_ALL:       return "ANY DEVICE DEAUTH";
     default:               return "CAMERA DEAUTH";
   }
 }
@@ -1028,6 +1050,7 @@ void applyFilter(uint8_t f) {
     case FILTER_TV:        t = "SMART TV SCAN"; break;
     case FILTER_AMAZON:    t = "AMAZON DEVICES"; break;
     case FILTER_PROJECTOR: t = "PROJECTOR SCAN"; break;
+    case FILTER_ALL:       t = "ALL DEVICES"; break;
     default:               t = "CAMERA CANDIDATES"; break;
   }
   strlcpy(activeTitle, t, sizeof(activeTitle));
@@ -1061,8 +1084,18 @@ void drawList(uint8_t selected) {
     display_obj.tft.setCursor(0, 2);
     const char confidence = uiSnapshot[index].confidence >= CONFIDENCE_HIGH ?
         'H' : (uiSnapshot[index].confidence >= CONFIDENCE_MEDIUM ? 'M' : 'L');
+    // "All Devices" scan: label the row with the AP network name so the
+    // operator can see which network each device sits on (vendor is usually
+    // Unknown for a raw station). Other modes keep the vendor label.
+    const char* rowLabel = uiSnapshot[index].vendor;
+    char apName[20] = {0};
+    uint8_t apCh = 0;
+    if (activeFilter == FILTER_ALL && uiSnapshot[index].hasBssid &&
+        lookupApInfo(uiSnapshot[index].bssid, apCh, apName, sizeof(apName)) &&
+        apName[0])
+      rowLabel = apName;
     display_obj.tft.printf("%d %s [%c]", uiSnapshot[index].rssi,
-                           uiSnapshot[index].vendor, confidence);
+                           rowLabel, confidence);
     display_obj.tft.resetViewport();
   }
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
@@ -1081,6 +1114,13 @@ void drawDetail(uint8_t selected) {
     return;
   }
   const Detection& item = uiSnapshot[selected];
+  // Resolve the device's AP (network name + authoritative beacon channel) so the
+  // detail view shows which network it is on -- the key cue for picking your own.
+  char apName[20] = {0};
+  uint8_t apCh = 0;
+  const bool haveAp = item.hasBssid &&
+      lookupApInfo(item.bssid, apCh, apName, sizeof(apName));
+  const uint8_t showCh = (haveAp && apCh) ? apCh : item.channel;
   display_obj.tft.fillScreen(TFT_BLACK);
   drawHeader();
   display_obj.tft.setTextColor(TFT_YELLOW, TFT_BLACK);
@@ -1088,7 +1128,7 @@ void drawDetail(uint8_t selected) {
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.drawString(item.address, 2, 34, 1);
   display_obj.tft.drawString(String(item.rssi) + " dBm  Ch " +
-      item.channel, 2, 48, 1);
+      showCh, 2, 48, 1);
   display_obj.tft.drawString(String("Seen ") +
       ((millis() - item.lastSeen) / 1000) + "s ago", 2, 62, 1);
   display_obj.tft.setTextColor(TFT_CYAN, TFT_BLACK);
@@ -1099,7 +1139,8 @@ void drawDetail(uint8_t selected) {
       item.evidence);
   display_obj.tft.setViewport(2, 89, nbScreenW() - 4, 13);
   display_obj.tft.setCursor(0, 2);
-  display_obj.tft.print(item.ssid[0] ? item.ssid : "SSID not observed");
+  display_obj.tft.print(item.ssid[0] ? item.ssid :
+      (haveAp && apName[0] ? apName : "SSID not observed"));
   display_obj.tft.resetViewport();
   display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
   display_obj.tft.setCursor(2, nbScreenH() - 9);
@@ -1186,8 +1227,18 @@ void drawDeauthList(uint8_t selected) {
     display_obj.tft.setCursor(0, 2);
     const char confidence = uiSnapshot[index].confidence >= CONFIDENCE_HIGH ?
         'H' : (uiSnapshot[index].confidence >= CONFIDENCE_MEDIUM ? 'M' : 'L');
+    // In "Any Device" mode label each row with its AP's network name (not the
+    // vendor, which is usually Unknown) so the operator can pick a device on
+    // their own network.
+    const char* rowLabel = uiSnapshot[index].vendor;
+    char apName[20] = {0};
+    uint8_t apCh = 0;
+    if (activeFilter == FILTER_ALL && uiSnapshot[index].hasBssid &&
+        lookupApInfo(uiSnapshot[index].bssid, apCh, apName, sizeof(apName)) &&
+        apName[0])
+      rowLabel = apName;
     display_obj.tft.printf("%d %s [%c]%s", uiSnapshot[index].rssi,
-                           uiSnapshot[index].vendor, confidence,
+                           rowLabel, confidence,
                            uiSnapshot[index].hasBssid ? "" : " ?");
     display_obj.tft.resetViewport();
   }
@@ -1410,7 +1461,9 @@ void drawDeauthScope(const Detection& item, const DeauthTarget& brandPlan,
   drawScopeOption(18, "This device (follow)", scopeChoice == 0);
   drawScopeOption(31, brandLine, scopeChoice == 1, brandAvailable);
   drawScopeOption(44, "This AP (all clients)", scopeChoice == 2);
-  drawScopeOption(57, allLine, scopeChoice == 3);
+  // "All found" is a cross-AP sweep of every device of the class; in Any-Device
+  // mode that would be the whole neighbourhood, so it is disabled there.
+  drawScopeOption(57, allLine, scopeChoice == 3, activeFilter != FILTER_ALL);
 
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.drawString(item.address, 2, 72, 1);
@@ -1777,7 +1830,8 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
         if (sbEv == NyanBoxInput::TAP) {                 // tap = next scope option
           do {
             scopeChoice = (scopeChoice + 1) % 4;
-          } while (scopeChoice == 1 && !brandAvailable);
+          } while ((scopeChoice == 1 && !brandAvailable) ||
+                 (scopeChoice == 3 && activeFilter == FILTER_ALL));
           drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
                           brandAvailable);
         }
@@ -1808,7 +1862,8 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
         const int8_t direction = upPressed ? -1 : 1;
         do {
           scopeChoice = (scopeChoice + direction + 4) % 4;
-        } while (scopeChoice == 1 && !brandAvailable);
+        } while ((scopeChoice == 1 && !brandAvailable) ||
+                 (scopeChoice == 3 && activeFilter == FILTER_ALL));
         drawDeauthScope(pending, brandPlan, allFoundPlan, scopeChoice,
                         brandAvailable);
         releaseControls();
@@ -1886,7 +1941,10 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
           isDeauthChannel(uiSnapshot[selected].channel)) {
         pending = uiSnapshot[selected];
         buildDeauthPlan(uiSnapshot, count, pending, false, individualPlan);
-        brandAvailable = strcmp(pending.vendor, "Camera") != 0;
+        // In "Any Device" mode there is no meaningful brand to sweep (vendor is
+        // Unknown), so brand scope is disabled -- only this-device / this-AP.
+        brandAvailable = activeFilter != FILTER_ALL &&
+                         strcmp(pending.vendor, "Camera") != 0;
         if (brandAvailable)
           buildDeauthPlan(uiSnapshot, count, pending, true, brandPlan);
         else
