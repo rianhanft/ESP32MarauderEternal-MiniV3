@@ -344,6 +344,22 @@ uint8_t eufyNetworkCount = 0;
 volatile uint32_t resultRevision = 0;
 volatile uint8_t scanChannel = 1;
 
+// Beacon-sourced access-point table. Built from EVERY beacon / probe-response
+// heard during the passive sweep (not just camera-brand SSIDs), keyed by BSSID.
+// It lets a detected client be resolved to its AP's REAL operating channel --
+// taken from the beacon's DS Parameter Set, not the overlap-leaked RX channel --
+// and its network name. This is what makes a per-device deauth follow the same
+// rules as targeted deauth: authoritative BSSID + channel + SSID. Kept separate
+// from results[] so neighbouring APs never flood the on-screen candidate list.
+struct ApInfo {
+  uint8_t bssid[6];
+  uint8_t channel;
+  char ssid[20];
+};
+constexpr uint8_t MAX_AP_INFO = 64;
+ApInfo apInfoTable[MAX_AP_INFO];
+uint8_t apInfoCount = 0;
+
 // Dual-band passive-scan hop set: 2.4 GHz 1-14 plus the non-DFS 5 GHz channels
 // consumer gear actually uses (UNII-1 36-48 and UNII-3 149-177). The old scan
 // only hopped 1-11, so a 5 GHz camera / TV was never heard ("it never jumps to
@@ -721,6 +737,64 @@ bool readSsid(const uint8_t* payload, uint16_t length, char* ssid,
   return false;
 }
 
+// Authoritative operating channel from a beacon / probe-response DS Parameter
+// Set (IE id 3). Returns 0 when absent, so the caller falls back to the RX
+// channel. The fixed 802.11 mgmt header + fixed fields end at byte 36.
+uint8_t readDsChannel(const uint8_t* payload, uint16_t length) {
+  uint16_t offset = 36;
+  while (offset + 2 <= length) {
+    const uint8_t id = payload[offset];
+    const uint8_t fieldLength = payload[offset + 1];
+    offset += 2;
+    if (offset + fieldLength > length)
+      break;
+    if (id == 3 && fieldLength >= 1)
+      return payload[offset];
+    offset += fieldLength;
+  }
+  return 0;
+}
+
+// Upsert one AP into the beacon-sourced table (by BSSID). Runs in the WiFi-task
+// promiscuous callback, so it takes the same lock updateResult() uses.
+void noteApInfo(const uint8_t* bssid, uint8_t channel, const char* ssid) {
+  if (!validUnicastAddress(bssid) || channel == 0)
+    return;
+  portENTER_CRITICAL(&resultMux);
+  uint8_t index = apInfoCount;
+  for (uint8_t i = 0; i < apInfoCount; i++) {
+    if (memcmp(apInfoTable[i].bssid, bssid, 6) == 0) { index = i; break; }
+  }
+  if (index == apInfoCount) {
+    if (apInfoCount >= MAX_AP_INFO) { portEXIT_CRITICAL(&resultMux); return; }
+    apInfoCount++;
+    memcpy(apInfoTable[index].bssid, bssid, 6);
+    apInfoTable[index].ssid[0] = '\0';
+  }
+  apInfoTable[index].channel = channel;
+  if (ssid && ssid[0])
+    strlcpy(apInfoTable[index].ssid, ssid, sizeof(apInfoTable[index].ssid));
+  portEXIT_CRITICAL(&resultMux);
+}
+
+// Look up an AP's authoritative channel + name by BSSID. Main-task reader.
+bool lookupApInfo(const uint8_t* bssid, uint8_t& outChannel, char* outSsid,
+                  size_t ssidSize) {
+  bool found = false;
+  portENTER_CRITICAL(&resultMux);
+  for (uint8_t i = 0; i < apInfoCount; i++) {
+    if (memcmp(apInfoTable[i].bssid, bssid, 6) == 0) {
+      outChannel = apInfoTable[i].channel;
+      if (outSsid && ssidSize)
+        strlcpy(outSsid, apInfoTable[i].ssid, ssidSize);
+      found = true;
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&resultMux);
+  return found;
+}
+
 void correlateEufyClient(const uint8_t* payload, uint16_t length,
                          uint8_t frameType, uint16_t frameControl,
                          int8_t rssi, uint8_t channel) {
@@ -826,13 +900,19 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
     if (readSsid(payload, length, ssid, sizeof(ssid), &hidden)) {
       const uint8_t* bssid = payload + 16;
       const CameraVendor bssidVendor = vendorFromMac(bssid);
+      // Record EVERY AP (real DS-Parameter-Set channel + name) so a client on a
+      // plain home network can still be resolved to its authoritative channel.
+      uint8_t apChannel = readDsChannel(payload, length);
+      if (apChannel == 0 || apChannel > 177)
+        apChannel = packet->rx_ctrl.channel;
+      noteApInfo(bssid, apChannel, hidden ? "" : ssid);
       const CameraVendor ssidVendor = hidden ? CameraVendor::Unknown :
           vendorFromSsid(ssid);
       if (hidden && (ouiVendor == CameraVendor::Eufy ||
                      bssidVendor == CameraVendor::Eufy)) {
         rememberEufyNetwork(bssid);
         updateResult(bssid, CameraVendor::Eufy, "<hidden>", "Hidden+OUI",
-                     packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
+                     packet->rx_ctrl.rssi, apChannel,
                      CONFIDENCE_HIGH, DeviceClass::Camera, bssid);
       }
       // A known brand SSID, OR a generic doorbell/baby-monitor name even with
@@ -846,7 +926,7 @@ void promiscuousCallback(void* buffer, wifi_promiscuous_pkt_type_t type) {
                      ssidClass == DeviceClass::Doorbell ? "SSID doorbell" :
                      (ssidClass == DeviceClass::BabyMonitor ? "SSID baby" :
                       "SSID pattern"),
-                     packet->rx_ctrl.rssi, packet->rx_ctrl.channel,
+                     packet->rx_ctrl.rssi, apChannel,
                      CONFIDENCE_MEDIUM, ssidClass, bssid);
       }
     }
@@ -913,6 +993,7 @@ void resetResults() {
   resultCount = 0;
   memset(eufyNetworks, 0, sizeof(eufyNetworks));
   eufyNetworkCount = 0;
+  apInfoCount = 0;   // drop the previous run's beacon-sourced AP table
   resultRevision++;
   portEXIT_CRITICAL(&resultMux);
 }
@@ -1161,6 +1242,7 @@ bool addDetectionToPlan(const Detection& item, DeauthTarget& plan) {
   else
     memcpy(link.destination, item.addressBytes, sizeof(link.destination));
   link.channel = item.channel;
+  strlcpy(link.ssid, item.ssid, sizeof(link.ssid));
 
   for (uint8_t index = 0; index < plan.count; index++) {
     if (sameLink(plan.links[index], link))
@@ -1183,6 +1265,29 @@ bool hasClientForBssid(const Detection* snapshot, uint8_t count,
       return true;
   }
   return false;
+}
+
+// Resolve every detected device to its access point's authoritative channel and
+// network name, using the beacon-sourced AP table. This is the heart of the
+// "same rules as targeted deauth" fix: the passive sniffer stores whatever
+// channel the radio happened to be parked on (overlap leakage puts a ch-6 AP's
+// frames in the ch-4 bucket), so deauthing on that channel misses. The AP's own
+// beacon declares its real channel, so we pin each link to that instead, and
+// carry the SSID so the UI shows the network name rather than a bare BSSID.
+void resolveApLinks(Detection* snapshot, uint8_t count) {
+  for (uint8_t i = 0; i < count; i++) {
+    Detection& dev = snapshot[i];
+    if (!dev.hasBssid)
+      continue;
+    uint8_t apChannel = 0;
+    char apSsid[20] = {0};
+    if (lookupApInfo(dev.bssid, apChannel, apSsid, sizeof(apSsid)) &&
+        apChannel != 0) {
+      dev.channel = apChannel;                 // authoritative beacon channel
+      if (apSsid[0])
+        strlcpy(dev.ssid, apSsid, sizeof(dev.ssid));
+    }
+  }
 }
 
 void buildDeauthPlan(const Detection* snapshot, uint8_t count,
@@ -1230,6 +1335,7 @@ void buildApScopePlan(const Detection& selected, DeauthTarget& plan) {
   memset(plan.links[0].destination, 0xFF,
          sizeof(plan.links[0].destination));
   plan.links[0].channel = selected.channel;
+  strlcpy(plan.links[0].ssid, selected.ssid, sizeof(plan.links[0].ssid));
   plan.count = 1;
   plan.includesApScope = true;
   plan.apOnly = true;
@@ -1411,7 +1517,9 @@ void drawDeauthPreflight(const DeauthTarget& plan, uint8_t selected) {
   display_obj.tft.setTextDatum(TL_DATUM);
   display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
   display_obj.tft.drawString(String("CAM ") + camera, 2, 20, 1);
-  display_obj.tft.drawString(String("AP  ") + bssid, 2, 34, 1);
+  display_obj.tft.drawString(String("AP  ") +
+      (plan.links[selected].ssid[0] ? String(plan.links[selected].ssid)
+                                    : String(bssid)), 2, 34, 1);
   display_obj.tft.drawString(
       String("CH ") + plan.links[selected].channel +
       ((plan.links[selected].destination[0] & 0x01) ? "  AP broadcast" :
@@ -1774,6 +1882,9 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
       const bool doSelect = r_btn.justPressed() && count > 0;
     #endif
     if (doSelect) {
+      // Pin every candidate to its AP's real beacon channel + name before any
+      // plan is built, so the deauth targets the channel the AP actually uses.
+      resolveApLinks(uiSnapshot, count);
       if (uiSnapshot[selected].hasBssid &&
           isDeauthChannel(uiSnapshot[selected].channel)) {
         pending = uiSnapshot[selected];

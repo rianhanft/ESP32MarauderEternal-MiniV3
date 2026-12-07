@@ -31,6 +31,7 @@ struct DeauthLink {
   uint8_t bssid[6];
   uint8_t destination[6];
   uint8_t channel;
+  char ssid[20];       // AP network name, resolved from its beacon (for display)
   uint32_t txSuccess;
   uint32_t txFailed;
 };
