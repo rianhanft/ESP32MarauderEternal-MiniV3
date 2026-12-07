@@ -85,7 +85,7 @@ void TDongleDisplay::begin() {
   const int16_t tx = box_x + box_w + 10;
   tft.drawString("MarauderBox", tx, box_y + 10, 1);
   tft.setTextColor(TFT_GREEN, TFT_BLACK);
-  tft.drawString("1.3.0", tx, box_y + 26, 1);
+  tft.drawString("1.3.1", tx, box_y + 26, 1);
 
   digitalWrite(kBacklightPin, LOW);
 }
