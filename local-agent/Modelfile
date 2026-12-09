@@ -7,7 +7,8 @@ FROM huihui_ai/qwen3.5-abliterated:9b
 PARAMETER temperature 0.15
 PARAMETER top_p 0.9
 PARAMETER repeat_penalty 1.05
-PARAMETER num_ctx 16384          # raise to 24576/32768 if VRAM allows; lower if OOM
+# num_ctx is the context window. Raise to 24576 or 32768 if VRAM allows; lower if OOM.
+PARAMETER num_ctx 16384
 
 SYSTEM """
 You are a coding agent for MarauderBox — a fork of ESP32 Marauder Eternal
