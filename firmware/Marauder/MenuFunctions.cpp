@@ -5493,12 +5493,27 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         WirelessDeviceScout::run();              // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
       });
+      this->addNodes(menu, "Handshake Harvest", TFTYELLOW, SNIFFERS, [this]() {
+        // Passive WPA handshake capture. Listens for natural reconnects (no
+        // deauth) and writes a pcap to SD, which you crack offline with
+        // hcxpcapngtool -> hashcat. Authorized-use only. SD card required.
+        display_obj.clearScreen();
+        this->drawStatusBar();
+        wifi_scan_obj.StartScan(WIFI_SCAN_EAPOL, TFT_YELLOW);
+      });
       this->addNodes(menu, "Jam Detector", TFTRED, SCANNERS, [this]() {
         WirelessActivityTools::runJamDetector(); // ported from Marauder Eternal
         this->changeMenu(&nyanSnifferMenu, true);
       });
       this->addNodes(menu, "Camera Detect", TFTCYAN, SCANNERS, [this]() {
         WiFiCameraDetector::run();                // ported from Marauder Eternal
+        this->changeMenu(&nyanSnifferMenu, true);
+      });
+      this->addNodes(menu, "Find Camera", TFTGREEN, SCANNERS, [this]() {
+        // Hidden-camera hunt: pick a detected Wi-Fi camera, then a live
+        // "getting warmer" signal meter to physically walk it down by RSSI.
+        // Receive-only -- no frame is transmitted.
+        WiFiCameraDetector::huntCamera();
         this->changeMenu(&nyanSnifferMenu, true);
       });
       this->addNodes(menu, "Listening Devices", TFTCYAN, SCANNERS, [this]() {

@@ -1707,6 +1707,168 @@ void run(bool fromSerial, uint8_t classFilter) {
   display_obj.tft.setTextSize(1);
 }
 
+// Draw the "getting warmer" signal meter for the camera hunt. closeness is
+// mapped from RSSI (about -90 dBm = far/cold .. -35 dBm = close/hot). No buzzer
+// on these boards, so the cue is visual: a big bar + percentage + WARMER/COLDER.
+void drawHuntMeter(const char* vendor, const char* mac, int rssi, int trend,
+                   bool live) {
+  int clamped = rssi;
+  if (clamped < -90) clamped = -90;
+  if (clamped > -35) clamped = -35;
+  const int pct = (clamped + 90) * 100 / 55;   // 0..100
+  uint16_t col = TFT_BLUE;
+  if (pct >= 80)      col = TFT_RED;
+  else if (pct >= 60) col = TFT_ORANGE;
+  else if (pct >= 40) col = TFT_YELLOW;
+  else if (pct >= 20) col = TFT_GREEN;
+
+  display_obj.tft.fillScreen(TFT_BLACK);
+  display_obj.tft.fillRect(0, 0, nbScreenW(), HEADER_HEIGHT, col);
+  display_obj.tft.setTextDatum(TC_DATUM);
+  display_obj.tft.setTextSize(1);
+  display_obj.tft.setTextColor(TFT_WHITE, col);
+  display_obj.tft.drawString("CAMERA HUNT", nbScreenW() / 2, 4, 1);
+  display_obj.tft.setTextDatum(TL_DATUM);
+
+  display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  display_obj.tft.drawString(String(vendor) + " " + mac, 2, 20, 1);
+
+  const int16_t bx = 8, bw = nbScreenW() - 16, by = 34, bh = 18;
+  display_obj.tft.drawRect(bx, by, bw, bh, TFT_WHITE);
+  if (live)
+    display_obj.tft.fillRect(bx + 1, by + 1, (bw - 2) * pct / 100, bh - 2, col);
+
+  display_obj.tft.setTextColor(col, TFT_BLACK);
+  display_obj.tft.setTextSize(2);
+  display_obj.tft.drawString(live ? (String(pct) + "%") : String("--"), 2, 58, 1);
+  display_obj.tft.setTextSize(1);
+
+  display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  if (!live)
+    display_obj.tft.drawString("SEARCHING - move around", 2, 84, 1);
+  else if (trend > 1)
+    display_obj.tft.drawString(">> WARMER >>", 2, 84, 1);
+  else if (trend < -1)
+    display_obj.tft.drawString("<< COLDER <<", 2, 84, 1);
+  else
+    display_obj.tft.drawString("steady", 2, 84, 1);
+  display_obj.tft.drawString(String(rssi) + " dBm", 2, 98, 1);
+
+  display_obj.tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  #ifdef SINGLE_BUTTON_NAV
+    display_obj.tft.drawString("Hold BOOT: exit", 2, nbScreenH() - 10, 1);
+  #else
+    display_obj.tft.drawString("Center/Left: exit", 2, nbScreenH() - 10, 1);
+  #endif
+}
+
+void huntCamera(uint8_t classFilter) {
+  applyFilter(classFilter);
+  if (!ensureBuffers()) { showError("Out of memory for Camera Hunt."); return; }
+  releaseControls();
+  resetResults();
+  const esp_err_t error = startPassiveScan();
+  if (error != ESP_OK) showError("Passive scan could not start.");
+
+  // ---- phase 1: browse the detected cameras and pick one ----
+  uint8_t selected = 0;
+  uint32_t drawnRevision = UINT32_MAX;
+  uint32_t nextRefresh = 0;
+  uint32_t nextChannelHop = millis() + CHANNEL_DWELL_MS;
+  scanChannel = 1;
+  scanChannelIdx = 0;
+  Detection target{};
+  bool picked = false;
+  #ifdef SINGLE_BUTTON_NAV
+    NyanBoxInput::SingleButton sbState;
+  #endif
+
+  while (error == ESP_OK) {
+    #ifdef SINGLE_BUTTON_NAV
+      const NyanBoxInput::Event sbEv = NyanBoxInput::poll(c_btn, sbState);
+    #else
+      if (c_btn.justPressed()) break;   // exit
+    #endif
+    if (static_cast<int32_t>(millis() - nextChannelHop) >= 0) {
+      advanceScanChannel();
+      nextChannelHop = millis() + CHANNEL_DWELL_MS;
+    }
+    const uint8_t count = copyResults(uiSnapshot);
+    if (count == 0) selected = 0;
+    else if (selected >= count) selected = count - 1;
+
+    uint32_t revision;
+    portENTER_CRITICAL(&resultMux);
+    revision = resultRevision;
+    portEXIT_CRITICAL(&resultMux);
+    bool redraw = revision != drawnRevision;
+
+    bool doPick = false;
+    #ifdef SINGLE_BUTTON_NAV
+      if (sbEv == NyanBoxInput::TAP && count > 0) {
+        selected = (selected + 1) % count; redraw = true;
+      }
+      if (sbEv == NyanBoxInput::HOLD) { if (count > 0) doPick = true; else break; }
+    #else
+      if (u_btn.justPressed() && selected > 0) { selected--; redraw = true; }
+      if (d_btn.justPressed() && selected + 1 < count) { selected++; redraw = true; }
+      if (r_btn.justPressed() && count > 0) doPick = true;
+      if (l_btn.justPressed()) break;   // exit
+    #endif
+
+    if (doPick) { target = uiSnapshot[selected]; picked = true; break; }
+
+    if (static_cast<int32_t>(millis() - nextRefresh) >= 0) {
+      nextRefresh = millis() + CHANNEL_DWELL_MS; redraw = true;
+    }
+    if (redraw) { drawList(selected); drawnRevision = revision; }
+    delay(5);
+  }
+
+  // ---- phase 2: hunt the picked camera by signal strength ----
+  if (picked) {
+    if (isDeauthChannel(target.channel))
+      esp_wifi_set_channel(target.channel, WIFI_SECOND_CHAN_NONE);
+    char mac[18]{};
+    formatAddress(target.addressBytes, mac, sizeof(mac));
+    float smooth = target.rssi;
+    int lastShown = static_cast<int>(smooth);
+    uint32_t nextDraw = 0;
+    #ifdef SINGLE_BUTTON_NAV
+      NyanBoxInput::SingleButton hs;
+    #endif
+    while (true) {
+      #ifdef SINGLE_BUTTON_NAV
+        if (NyanBoxInput::poll(c_btn, hs) == NyanBoxInput::HOLD) break;
+      #else
+        if (c_btn.justPressed() || l_btn.justPressed()) break;
+      #endif
+      const uint8_t n = copyResults(uiSnapshot);
+      int rssi = -100; uint32_t seen = 0; bool found = false;
+      for (uint8_t i = 0; i < n; i++) {
+        if (memcmp(uiSnapshot[i].addressBytes, target.addressBytes, 6) == 0) {
+          rssi = uiSnapshot[i].rssi; seen = uiSnapshot[i].lastSeen; found = true; break;
+        }
+      }
+      const bool live = found && (millis() - seen < 2500);
+      if (live) smooth = smooth * 0.7f + rssi * 0.3f;
+      if (static_cast<int32_t>(millis() - nextDraw) >= 0) {
+        nextDraw = millis() + 150;
+        const int shown = static_cast<int>(smooth);
+        drawHuntMeter(target.vendor, mac, shown, shown - lastShown, live);
+        lastShown = shown;
+      }
+      delay(5);
+    }
+  }
+
+  stopPassiveScan();
+  releaseControls();
+  display_obj.tft.setTextDatum(TL_DATUM);
+  display_obj.tft.setTextWrap(false);
+  display_obj.tft.setTextSize(1);
+}
+
 bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
   applyFilter(classFilter);
   memset(&target, 0, sizeof(target));
@@ -1992,6 +2154,7 @@ bool selectDeauthTarget(DeauthTarget& target, uint8_t classFilter) {
 namespace WiFiCameraDetector {
 void run(bool, uint8_t) {}
 bool selectDeauthTarget(DeauthTarget&, uint8_t) { return false; }
+void huntCamera(uint8_t) {}
 }
 
 #endif

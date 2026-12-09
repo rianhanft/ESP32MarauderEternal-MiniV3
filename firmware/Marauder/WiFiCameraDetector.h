@@ -76,6 +76,12 @@ void run(bool fromSerial = false, uint8_t classFilter = FILTER_CAMERAS_ALL);
 bool selectDeauthTarget(DeauthTarget& target,
                         uint8_t classFilter = FILTER_CAMERAS_ALL);
 
+// Hidden-camera hunt: passively finds Wi-Fi cameras, lets the operator pick one,
+// then shows a live signal-strength "getting warmer" meter (bar + WARMER/COLDER)
+// so the camera can be physically located by walking toward a stronger signal.
+// Receive-only: no frame is transmitted.
+void huntCamera(uint8_t classFilter = FILTER_CAMERAS_ALL);
+
 }  // namespace WiFiCameraDetector
 
 #endif
