@@ -7213,6 +7213,7 @@ void WiFiScan::startWardriverWiFi() {
 void WiFiScan::buildRawCaptureFilter() {
   this->raw_filter_count = 0;
   this->raw_filter_active = false;
+  this->raw_filter_multichannel = false;
   this->raw_filtered_frames = 0;
 
   if (access_points == nullptr)
@@ -7244,6 +7245,7 @@ void WiFiScan::buildRawCaptureFilter() {
   }
 
   this->raw_filter_active = (this->raw_filter_count > 0);
+  this->raw_filter_multichannel = (common_channel == -2);
 
   if (this->raw_filter_active) {
     Serial.printf("Raw capture: filtering to %u selected BSSID(s)\n",
@@ -7255,12 +7257,15 @@ void WiFiScan::buildRawCaptureFilter() {
                     "selections ignored\n", selected_total, RAW_FILTER_MAX);
     }
     if (common_channel > 0) {
-      // Every selected AP shares one channel -> tune to it automatically.
+      // Every selected AP shares one channel -> tune to it and stay there (the
+      // main loop skips channel hop while single-channel filtered).
       this->set_channel = (uint8_t)common_channel;
-      Serial.printf("Raw capture: tuning to channel %d\n", common_channel);
+      Serial.printf("Raw capture: locked to channel %d\n", common_channel);
     } else {
-      Serial.println("Raw capture: selected APs span multiple channels; use "
-                     "channel hop to catch them all");
+      // Selected APs span channels -> the main loop uses a filtered hop that
+      // only dwells on the selected networks' channels.
+      Serial.println("Raw capture: selected APs span multiple channels; "
+                     "hopping only their channels");
     }
   } else {
     Serial.println("Raw capture: no APs selected, capturing all frames");
@@ -11743,7 +11748,13 @@ void WiFiScan::channelHop(bool filtered, bool ranged) {
   int top_chan = 0;
   int bot_chan = 0;
 
-  if ((!settings_obj.loadSetting<bool>("ChanHop")) &&
+  // A target-filtered raw capture always hops (among the selected networks'
+  // channels) regardless of the ChanHop setting -- the selection is the user's
+  // explicit intent to dwell on those channels. Everything else below respects
+  // the ChanHop toggle and stays put when it is off.
+  const bool raw_filtered = (this->currentScanMode == WIFI_SCAN_RAW_CAPTURE) &&
+                            this->raw_filter_active;
+  if ((!settings_obj.loadSetting<bool>("ChanHop")) && (!raw_filtered) &&
       ((this->currentScanMode == WIFI_SCAN_AP) ||
        (this->currentScanMode == WIFI_SCAN_PROBE) ||
        (this->currentScanMode == WIFI_SCAN_DEAUTH) ||
@@ -13921,7 +13932,18 @@ void WiFiScan::main(uint32_t currentTime)
   }
   else if ((currentScanMode == WIFI_SCAN_PACKET_RATE) ||
             (currentScanMode == WIFI_SCAN_RAW_CAPTURE)) {
-    if (currentTime - chanActTime >= 100) {
+    if ((currentScanMode == WIFI_SCAN_RAW_CAPTURE) && this->raw_filter_active) {
+      // Target-filtered raw capture. Single channel -> stay locked to it (set
+      // at scan start), so we never wander off the selected network. Multiple
+      // channels -> filtered hop that only dwells on the selected networks'
+      // channels, at the normal hop cadence.
+      if (this->raw_filter_multichannel &&
+          (currentTime - chanActTime >= this->channel_hop_delay * HOP_DELAY)) {
+        chanActTime = millis();
+        this->channelHop(true);
+      }
+    }
+    else if (currentTime - chanActTime >= 100) {
       chanActTime = millis();
       this->channelHop();
     }

@@ -2264,6 +2264,157 @@ void MenuFunctions::buildWiFiFoxHuntMenu() {
   this->changeMenu(&foxHuntMenu, true);
 }
 
+// ---- Raw sniff target selection --------------------------------------------
+// Tapping "Raw sniff" opens this submenu. Raw capture logs ONLY frames to/from
+// the selected networks' BSSIDs and tunes to their channel; with nothing
+// selected it captures every frame on the channel (the original behavior).
+// Selection is the shared access_points[].selected flag, so it is remembered
+// between visits and also drives the WiFi-general picker and deauth targeting.
+void MenuFunctions::buildRawSniffMenu() {
+  rawSniffMenu.list->clear();
+  rawSniffMenu.parentMenu = &wifiSnifferMenu;
+  rawSniffMenu.name = "Raw Sniff";
+
+  // Back
+  this->addNodes(&rawSniffMenu, text09, TFTLIGHTGREY, 0, [this]() {
+    this->changeMenu(&wifiSnifferMenu, true);
+  });
+
+  // How many APs are currently selected -> drives the Start label and whether
+  // the Clear entry is shown.
+  int selected = 0;
+  const int ap_count = access_points->size();
+  for (int i = 0; i < ap_count; i++)
+    if (access_points->get(i).selected) selected++;
+
+  const String start_label = selected > 0
+      ? ("Start: " + String(selected) + " selected")
+      : "Start: all (no filter)";
+  this->addNodes(&rawSniffMenu, start_label.c_str(), TFTWHITE, PACKET_MONITOR, [this]() {
+    display_obj.clearScreen();
+    this->drawStatusBar();
+    wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
+  });
+
+  this->addNodes(&rawSniffMenu, "Select Network", TFTNAVY, KEYBOARD_ICO, [this]() {
+    this->buildRawSniffApSelect();
+  });
+  this->addNodes(&rawSniffMenu, "Select by SSID", TFTNAVY, KEYBOARD_ICO, [this]() {
+    this->buildRawSniffSsidSelect();
+  });
+
+  if (selected > 0) {
+    this->addNodes(&rawSniffMenu, "Clear Selection", TFTORANGE, 255, [this]() {
+      const int n = access_points->size();
+      for (int i = 0; i < n; i++) {
+        AccessPoint ap = access_points->get(i);
+        if (ap.selected) { ap.selected = false; access_points->set(i, ap); }
+      }
+      this->buildRawSniffMenu(); // rebuild so labels/Clear refresh
+    });
+  }
+
+  this->changeMenu(&rawSniffMenu, true);
+}
+
+// Per-network picker: toggles access_points[].selected one BSSID at a time.
+void MenuFunctions::buildRawSniffApSelect() {
+  wifiAPMenu.parentMenu = &rawSniffMenu;
+  wifiAPMenu.list->clear();
+  this->addNodes(&wifiAPMenu, text09, TFTLIGHTGREY, 0, [this]() {
+    this->buildRawSniffMenu();
+  });
+  this->addNodes(&wifiAPMenu, "Select ALL", TFTGREEN, 255, [this]() {
+    for (int x = 0; x < access_points->size(); x++) {
+      AccessPoint new_ap = access_points->get(x);
+      new_ap.selected = !access_points->get(x).selected;
+      access_points->set(x, new_ap);
+
+      MenuNode new_node = current_menu->list->get(x + 2);
+      new_node.selected = !current_menu->list->get(x + 2).selected;
+      current_menu->list->set(x + 2, new_node);
+    }
+    this->changeMenu(current_menu, true);
+  });
+  if (access_points->size() == 0) {
+    this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
+  }
+  for (int i = 0; i < access_points->size(); i++) {
+    const String label = access_points->get(i).essid.length() ?
+        screenName(access_points->get(i).essid) : screenMac(macToString(access_points->get(i).bssid));
+    this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
+      AccessPoint new_ap = access_points->get(i);
+      new_ap.selected = !access_points->get(i).selected;
+
+      MenuNode new_node = current_menu->list->get(i + 2);
+      new_node.selected = !current_menu->list->get(i + 2).selected;
+      current_menu->list->set(i + 2, new_node);
+
+      access_points->set(i, new_ap);
+    }, access_points->get(i).selected);
+  }
+  this->changeMenu(&wifiAPMenu, true);
+}
+
+// By-SSID picker: one row per unique SSID; tapping toggles every AP (BSSID)
+// broadcasting it -- handy for mesh / band-steered / range-extended networks.
+void MenuFunctions::buildRawSniffSsidSelect() {
+  wifiAPMenu.parentMenu = &rawSniffMenu;
+  wifiAPMenu.list->clear();
+  this->addNodes(&wifiAPMenu, text09, TFTLIGHTGREY, 0, [this]() {
+    this->buildRawSniffMenu();
+  });
+  if (access_points->size() == 0) {
+    this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
+    this->changeMenu(&wifiAPMenu, true);
+    return;
+  }
+
+  LinkedList<String> uniqueSsids = LinkedList<String>();
+  LinkedList<int> ssidCounts = LinkedList<int>();
+  LinkedList<int> ssidAllSelected = LinkedList<int>();
+  const int ap_count = access_points->size();
+  for (int i = 0; i < ap_count; i++) {
+    AccessPoint ap = access_points->get(i);
+    int idx = -1;
+    for (int u = 0; u < uniqueSsids.size(); u++) {
+      if (uniqueSsids.get(u) == ap.essid) { idx = u; break; }
+    }
+    if (idx < 0) {
+      uniqueSsids.add(ap.essid);
+      ssidCounts.add(1);
+      ssidAllSelected.add(ap.selected ? 1 : 0);
+    } else {
+      ssidCounts.set(idx, ssidCounts.get(idx) + 1);
+      if (!ap.selected) ssidAllSelected.set(idx, 0);
+    }
+  }
+
+  for (int u = 0; u < uniqueSsids.size(); u++) {
+    const String essid = uniqueSsids.get(u);
+    const int nodeIdx = wifiAPMenu.list->size();
+    const String label = screenName(essid) + " (" + String(ssidCounts.get(u)) + ")";
+    this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, essid, nodeIdx]() {
+      const int n = access_points->size();
+      bool everySelected = true;
+      for (int i = 0; i < n; i++) {
+        AccessPoint ap = access_points->get(i);
+        if (ap.essid == essid && !ap.selected) { everySelected = false; break; }
+      }
+      const bool newState = !everySelected;
+      for (int i = 0; i < n; i++) {
+        AccessPoint ap = access_points->get(i);
+        if (ap.essid == essid) { ap.selected = newState; access_points->set(i, ap); }
+      }
+      MenuNode node = current_menu->list->get(nodeIdx);
+      node.selected = newState;
+      current_menu->list->set(nodeIdx, node);
+      this->changeMenu(current_menu, true);
+    }, ssidAllSelected.get(u) == 1);
+  }
+  this->changeMenu(&wifiAPMenu, true);
+}
+
 void MenuFunctions::buildBluetoothFoxHuntMenu() {
   foxHuntMenu.list->clear();
   foxHuntMenu.parentMenu = &bluetoothSnifferMenu;
@@ -2347,6 +2498,7 @@ void MenuFunctions::RunSetup()
   #endif*/
   wifiGeneralMenu.buildKind = MenuBuildKind::WIFI_GENERAL;
   wifiAPMenu.list = new LinkedList<MenuNode>();
+  rawSniffMenu.list = new LinkedList<MenuNode>();
   savedWifiMenu.list = nullptr;
   wifiIPMenu.list = new LinkedList<MenuNode>();
   apInfoMenu.list = new LinkedList<MenuNode>();
@@ -4953,113 +5105,12 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
         this->renderGraphUI(WIFI_SCAN_CHAN_ACT);
         wifi_scan_obj.StartScan(WIFI_SCAN_CHAN_ACT, TFT_CYAN);
       });
+      // Raw sniff -> opens a submenu (Start / Select Network / Select by SSID
+      // / Clear) instead of launching straight into an unfiltered capture.
+      // Picking one or more networks makes raw capture log ONLY their traffic
+      // and tune to their channel; picking nothing captures everything.
       this->addNodes(menu, text_table1[58], TFTWHITE, PACKET_MONITOR, [this]() {
-        display_obj.clearScreen();
-        this->drawStatusBar();
-        wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
-      });
-      // Raw-sniff target selection. Raw sniff (above) captures every frame on
-      // the channel unless one or more APs are selected here, in which case it
-      // captures ONLY frames to/from the selected networks' BSSIDs. The
-      // selected flag is the same one used elsewhere (Select APs / deauth), so
-      // picking here also narrows those; run an AP scan first to populate it.
-      // "Select AP (raw)" -> per-BSSID; "Select SSID (raw)" -> every BSSID
-      // broadcasting that SSID (mesh / band-steered / range-extended nets).
-      this->addNodes(menu, "Select AP (raw)", TFTNAVY, KEYBOARD_ICO, [this]() {
-        wifiAPMenu.parentMenu = &wifiSnifferMenu;
-        wifiAPMenu.list->clear();
-        this->addNodes(&wifiAPMenu, text09, TFTLIGHTGREY, 0, [this]() {
-          this->changeMenu(&wifiSnifferMenu, true);
-        });
-        this->addNodes(&wifiAPMenu, "Select ALL", TFTGREEN, 255, [this]() {
-          for (int x = 0; x < access_points->size(); x++) {
-            AccessPoint new_ap = access_points->get(x);
-            new_ap.selected = !access_points->get(x).selected;
-            access_points->set(x, new_ap);
-
-            MenuNode new_node = current_menu->list->get(x + 2);
-            new_node.selected = !current_menu->list->get(x + 2).selected;
-            current_menu->list->set(x + 2, new_node);
-          }
-          this->changeMenu(current_menu, true);
-        });
-        if (access_points->size() == 0) {
-          this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
-        }
-        for (int i = 0; i < access_points->size(); i++) {
-          const String label = access_points->get(i).essid.length() ?
-              screenName(access_points->get(i).essid) : screenMac(macToString(access_points->get(i).bssid));
-          this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
-            AccessPoint new_ap = access_points->get(i);
-            new_ap.selected = !access_points->get(i).selected;
-
-            MenuNode new_node = current_menu->list->get(i + 2);
-            new_node.selected = !current_menu->list->get(i + 2).selected;
-            current_menu->list->set(i + 2, new_node);
-
-            access_points->set(i, new_ap);
-          }, access_points->get(i).selected);
-        }
-        this->changeMenu(&wifiAPMenu, true);
-      });
-      // Select every AP that shares an SSID. One pass accumulates the unique
-      // SSIDs into side-lists (same cost as the per-AP picker), then one row
-      // per SSID toggles every AP broadcasting it.
-      this->addNodes(menu, "Select SSID (raw)", TFTNAVY, KEYBOARD_ICO, [this]() {
-        wifiAPMenu.parentMenu = &wifiSnifferMenu;
-        wifiAPMenu.list->clear();
-        this->addNodes(&wifiAPMenu, text09, TFTLIGHTGREY, 0, [this]() {
-          this->changeMenu(&wifiSnifferMenu, true);
-        });
-        if (access_points->size() == 0) {
-          this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
-          this->changeMenu(&wifiAPMenu, true);
-          return;
-        }
-
-        LinkedList<String> uniqueSsids = LinkedList<String>();
-        LinkedList<int> ssidCounts = LinkedList<int>();
-        LinkedList<int> ssidAllSelected = LinkedList<int>();
-        const int ap_count = access_points->size();
-        for (int i = 0; i < ap_count; i++) {
-          AccessPoint ap = access_points->get(i);
-          int idx = -1;
-          for (int u = 0; u < uniqueSsids.size(); u++) {
-            if (uniqueSsids.get(u) == ap.essid) { idx = u; break; }
-          }
-          if (idx < 0) {
-            uniqueSsids.add(ap.essid);
-            ssidCounts.add(1);
-            ssidAllSelected.add(ap.selected ? 1 : 0);
-          } else {
-            ssidCounts.set(idx, ssidCounts.get(idx) + 1);
-            if (!ap.selected) ssidAllSelected.set(idx, 0);
-          }
-        }
-
-        for (int u = 0; u < uniqueSsids.size(); u++) {
-          const String essid = uniqueSsids.get(u);
-          const int nodeIdx = wifiAPMenu.list->size();
-          const String label = screenName(essid) + " (" + String(ssidCounts.get(u)) + ")";
-          this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, essid, nodeIdx]() {
-            const int n = access_points->size();
-            bool everySelected = true;
-            for (int i = 0; i < n; i++) {
-              AccessPoint ap = access_points->get(i);
-              if (ap.essid == essid && !ap.selected) { everySelected = false; break; }
-            }
-            const bool newState = !everySelected;
-            for (int i = 0; i < n; i++) {
-              AccessPoint ap = access_points->get(i);
-              if (ap.essid == essid) { ap.selected = newState; access_points->set(i, ap); }
-            }
-            MenuNode node = current_menu->list->get(nodeIdx);
-            node.selected = newState;
-            current_menu->list->set(nodeIdx, node);
-            this->changeMenu(current_menu, true);
-          }, ssidAllSelected.get(u) == 1);
-        }
-        this->changeMenu(&wifiAPMenu, true);
+        this->buildRawSniffMenu();
       });
       this->addNodes(menu, text_table1[47], TFTRED, PWNAGOTCHI, [this]() {
         display_obj.clearScreen();

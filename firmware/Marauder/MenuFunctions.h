@@ -309,6 +309,7 @@ class MenuFunctions
     #endif*/
     Menu wifiGeneralMenu;
     Menu wifiAPMenu;
+    Menu rawSniffMenu;   // Raw sniff options submenu (start + target selection)
     Menu savedWifiMenu;
     Menu wifiIPMenu;
     Menu ssidsMenu;
@@ -390,6 +391,13 @@ class MenuFunctions
     void addNodes(Menu* menu, const char* name, uint8_t color, int place, std::function<void()> callable, bool selected = false);
     void buildLazyMenu(Menu* menu);
     void buildWiFiGeneralMenu();
+    // Raw sniff target selection: the submenu shown when "Raw sniff" is tapped
+    // (Start / Select Network / Select by SSID / Clear), plus the two pickers
+    // it opens. They toggle the shared access_points[].selected flag that raw
+    // capture filters on; their Back buttons rebuild buildRawSniffMenu().
+    void buildRawSniffMenu();
+    void buildRawSniffApSelect();
+    void buildRawSniffSsidSelect();
     #ifdef HAS_BT
       void buildBluetoothAttackMenu();
     #endif

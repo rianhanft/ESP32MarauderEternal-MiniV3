@@ -1078,6 +1078,7 @@ class WiFiScan
     uint8_t  raw_filter_bssids[RAW_FILTER_MAX][6] = {};
     uint8_t  raw_filter_count = 0;        // valid rows in raw_filter_bssids
     bool     raw_filter_active = false;   // true once >=1 AP was selected at start
+    bool     raw_filter_multichannel = false; // selected APs span >1 channel
     uint32_t raw_filtered_frames = 0;     // frames dropped by the filter
 
     int bt_frames = 0;
