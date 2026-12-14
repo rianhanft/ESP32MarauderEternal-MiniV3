@@ -910,6 +910,10 @@ class WiFiScan
     void RunMultiSSIDScan(uint8_t scan_mode, uint16_t color);
     void RunBeaconScan(uint8_t scan_mode, uint16_t color);
     void RunRawScan(uint8_t scan_mode, uint16_t color);
+    // Snapshot the selected APs' BSSIDs into the raw-capture filter. Called at
+    // raw-capture start so the sniffer callback never walks the access_points
+    // LinkedList from ISR context.
+    void buildRawCaptureFilter();
     void RunDeauthScan(uint8_t scan_mode, uint16_t color);
     void RunEapolScan(uint8_t scan_mode, uint16_t color);
     void RunProbeScan(uint8_t scan_mode, uint16_t color);
@@ -1061,6 +1065,20 @@ class WiFiScan
     uint32_t flock_devices = 0;
     int8_t min_rssi = 0;
     int8_t max_rssi = -128;
+
+    // --- Target-filtered raw capture -------------------------------------
+    // When the user selects one or more APs (WiFi > General > Select APs, or
+    // Select by SSID), raw sniff captures ONLY frames addressed to/from those
+    // BSSIDs instead of every frame on the channel. buildRawCaptureFilter()
+    // snapshots the selected BSSIDs into this flat array when raw capture
+    // starts, so the ISR-context sniffer callback never touches the
+    // access_points LinkedList. With nothing selected the filter is inactive
+    // and raw capture keeps its original "capture everything" behavior.
+    static const uint8_t RAW_FILTER_MAX = 48;
+    uint8_t  raw_filter_bssids[RAW_FILTER_MAX][6] = {};
+    uint8_t  raw_filter_count = 0;        // valid rows in raw_filter_bssids
+    bool     raw_filter_active = false;   // true once >=1 AP was selected at start
+    uint32_t raw_filtered_frames = 0;     // frames dropped by the filter
 
     int bt_frames = 0;
 

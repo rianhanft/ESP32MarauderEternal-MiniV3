@@ -7203,7 +7203,74 @@ void WiFiScan::startWardriverWiFi() {
 }
 
 
+// Snapshot the currently-selected APs' BSSIDs into the raw-capture filter.
+// Selection is the same access_points[].selected flag set by the WiFi menu's
+// "Select APs" (per-BSSID) and "Select by SSID" (every BSSID sharing an SSID)
+// options, so the user picks targets with the existing UI and raw sniff just
+// honors it. Nothing selected -> filter inactive -> capture everything (the
+// original behavior). Copying to a flat array up front keeps the sniffer
+// callback off the LinkedList while promiscuous mode is running.
+void WiFiScan::buildRawCaptureFilter() {
+  this->raw_filter_count = 0;
+  this->raw_filter_active = false;
+  this->raw_filtered_frames = 0;
+
+  if (access_points == nullptr)
+    return;
+
+  // Raw sniff listens on one channel at a time (set_channel, plus the optional
+  // channel-hop button). Track the selected APs' channel so that if they all
+  // sit on one channel we can tune straight to it -- otherwise the user would
+  // have to channel-hop to hear a network off the current channel.
+  int common_channel = -1;   // -1 = none yet, -2 = mixed channels
+  int selected_total = 0;    // selected APs seen (even past the BSSID cap)
+
+  const int ap_count = access_points->size();
+  for (int i = 0; i < ap_count; i++) {
+    AccessPoint ap = access_points->get(i);
+    if (!ap.selected)
+      continue;
+    selected_total++;
+
+    if (common_channel == -1)
+      common_channel = ap.channel;
+    else if (common_channel != ap.channel)
+      common_channel = -2; // more than one channel in the selection
+
+    if (this->raw_filter_count < RAW_FILTER_MAX) {
+      memcpy(this->raw_filter_bssids[this->raw_filter_count], ap.bssid, 6);
+      this->raw_filter_count++;
+    }
+  }
+
+  this->raw_filter_active = (this->raw_filter_count > 0);
+
+  if (this->raw_filter_active) {
+    Serial.printf("Raw capture: filtering to %u selected BSSID(s)\n",
+                  this->raw_filter_count);
+    if (selected_total > RAW_FILTER_MAX) {
+      // More APs were selected than the filter can hold; warn so the user
+      // knows some selected networks will not be captured.
+      Serial.printf("Raw capture: selection (%d) exceeds %u BSSID cap; extra "
+                    "selections ignored\n", selected_total, RAW_FILTER_MAX);
+    }
+    if (common_channel > 0) {
+      // Every selected AP shares one channel -> tune to it automatically.
+      this->set_channel = (uint8_t)common_channel;
+      Serial.printf("Raw capture: tuning to channel %d\n", common_channel);
+    } else {
+      Serial.println("Raw capture: selected APs span multiple channels; use "
+                     "channel hop to catch them all");
+    }
+  } else {
+    Serial.println("Raw capture: no APs selected, capturing all frames");
+  }
+}
+
 void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
+  if (scan_mode == WIFI_SCAN_RAW_CAPTURE)
+    this->buildRawCaptureFilter();
+
   if (scan_mode != WIFI_SCAN_SIG_STREN)
     startPcap("raw");
 
@@ -9555,6 +9622,32 @@ void WiFiScan::beaconSnifferCallback(void* buf, wifi_promiscuous_pkt_type_t type
     }
   }
   else if (wifi_scan_obj.currentScanMode == WIFI_SCAN_RAW_CAPTURE) {
+    // Target filter: when the user has selected one or more APs (Select APs /
+    // Select by SSID), only capture frames whose receiver (addr1, payload[4]),
+    // transmitter (addr2, payload[10]), or BSSID (addr3, payload[16]) matches a
+    // selected BSSID. A frame carries no SSID, only MAC addresses, so data
+    // frames are matched by the BSSID of the selected network. With no AP
+    // selected the filter is inactive and every frame is captured as before.
+    if (wifi_scan_obj.raw_filter_active) {
+      bool match = false;
+      if (len >= 22) { // need addr1..addr3 present to test all three fields
+        const uint8_t addr_offsets[3] = {4, 10, 16};
+        for (uint8_t f = 0; f < wifi_scan_obj.raw_filter_count && !match; f++) {
+          const uint8_t* want = wifi_scan_obj.raw_filter_bssids[f];
+          for (uint8_t a = 0; a < 3; a++) {
+            if (memcmp(&snifferPacket->payload[addr_offsets[a]], want, 6) == 0) {
+              match = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!match) {
+        wifi_scan_obj.raw_filtered_frames++;
+        return; // not one of the selected networks -> drop it
+      }
+    }
+
     if (type == WIFI_PKT_MGMT)
     {
       len -= 4;
@@ -9575,7 +9668,7 @@ void WiFiScan::beaconSnifferCallback(void* buf, wifi_promiscuous_pkt_type_t type
       // Get min/max rssi
       if (snifferPacket->rx_ctrl.rssi < wifi_scan_obj.min_rssi)
         wifi_scan_obj.min_rssi = snifferPacket->rx_ctrl.rssi;
-      
+
       if (snifferPacket->rx_ctrl.rssi > wifi_scan_obj.max_rssi)
         wifi_scan_obj.max_rssi = snifferPacket->rx_ctrl.rssi;
     }
