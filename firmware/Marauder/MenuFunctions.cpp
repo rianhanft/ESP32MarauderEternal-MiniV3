@@ -42,6 +42,16 @@ String screenMac(String value) {
   return value;
 }
 
+// Label a scanned AP with its channel for network-selection lists, so the
+// channel is visible before you pick it (e.g. "Ch6 MyWiFi"). The channel
+// leads the name so a long or censored SSID can't push it off a narrow
+// screen; a nameless AP falls back to its (censored) MAC.
+String apChannelLabel(const AccessPoint& ap) {
+  const String name = ap.essid.length() ? screenName(ap.essid)
+                                         : screenMac(macToString(ap.bssid));
+  return "Ch" + String(ap.channel) + " " + name;
+}
+
 String screenIdentifier(const String& value) {
   return CensorText::looksLikeMac(value.c_str()) ? screenMac(value) : screenName(value);
 }
@@ -2340,8 +2350,7 @@ void MenuFunctions::buildRawSniffApSelect() {
     this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
   }
   for (int i = 0; i < access_points->size(); i++) {
-    const String label = access_points->get(i).essid.length() ?
-        screenName(access_points->get(i).essid) : screenMac(macToString(access_points->get(i).bssid));
+    const String label = apChannelLabel(access_points->get(i));
     this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
       AccessPoint new_ap = access_points->get(i);
       new_ap.selected = !access_points->get(i).selected;
@@ -3957,7 +3966,7 @@ void MenuFunctions::buildWiFiGeneralMenu()
       // Populate the menu with buttons
       for (int i = 0; i < access_points->size(); i++) {
         // This is the menu node
-        const String label = screenName(access_points->get(i).essid);
+        const String label = apChannelLabel(access_points->get(i));
         this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i](){
         AccessPoint new_ap = access_points->get(i);
         new_ap.selected = !access_points->get(i).selected;
@@ -4047,7 +4056,7 @@ void MenuFunctions::buildWiFiGeneralMenu()
       // Populate the menu with buttons
       for (int i = 0; i < access_points->size(); i++) {
         // This is the menu node
-        const String label = screenName(access_points->get(i).essid);
+        const String label = apChannelLabel(access_points->get(i));
         this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i](){
           this->changeMenu(&apInfoMenu, true);
           wifi_scan_obj.RunAPInfo(i);
@@ -4086,7 +4095,7 @@ void MenuFunctions::buildWiFiGeneralMenu()
 
       for (int i = 0; i < menu_limit; i++) {
         wifiStationMenu.list->clear();
-        const String label = screenName(access_points->get(i).essid);
+        const String label = apChannelLabel(access_points->get(i));
         this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i](){
 
           wifiStationMenu.list->clear();
@@ -4156,7 +4165,7 @@ void MenuFunctions::buildWiFiGeneralMenu()
       // Populate the menu with buttons
       for (int i = 0; i < access_points->size(); i++) {
         // This is the menu node
-        const String label = screenName(access_points->get(i).essid);
+        const String label = apChannelLabel(access_points->get(i));
         this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i](){
           // Join WiFi using mini keyboard
           #ifdef HAS_MINI_KB
@@ -4653,7 +4662,7 @@ void MenuFunctions::buildWiFiGeneralMenu()
       // Populate the menu with buttons
       for (int i = 0; i < access_points->size(); i++) {
         // This is the menu node
-        const String label = screenName(access_points->get(i).essid);
+        const String label = apChannelLabel(access_points->get(i));
         this->addNodes(&wifiAPMenu, label.c_str(), TFTLIME, 255, [this, i](){
           this->changeMenu(&genAPMacMenu, true);
           wifi_scan_obj.RunSetMac(access_points->get(i).bssid, true);
@@ -5156,8 +5165,7 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
             this->addNodes(&wifiAPMenu, "Run AP Scan First", TFTORANGE, 255, []() {});
           }
           for (int i = 0; i < access_points->size(); ++i) {
-            const String label = access_points->get(i).essid.length() ?
-                screenName(access_points->get(i).essid) : screenMac(macToString(access_points->get(i).bssid));
+            const String label = apChannelLabel(access_points->get(i));
             this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
               const AccessPoint& ap = access_points->get(i);
               if (!csi_motion_obj.start(ap.bssid, ap.essid, ap.channel)) {
@@ -5281,7 +5289,7 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
           // starve the DMA heap and break the softAP / next scan).
           wifi_scan_obj.beginExtmemAlloc();
           for (int i = 0; i < access_points->size(); i++) {
-            const String label = screenName(access_points->get(i).essid);
+            const String label = apChannelLabel(access_points->get(i));
             this->addNodes(&wifiAPMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
               attack_plan.oneSsid = access_points->get(i).essid;
               attack_plan.oneApIndex = i;   // hosting on a scanned AP
@@ -6060,7 +6068,7 @@ void MenuFunctions::buildAttackTargets() {
     for (int i = 0; i < access_points->size(); i++) {
       AccessPoint ap = access_points->get(i);
       const int total = ap.stations->size();
-      const String label = screenName(ap.essid) + " [" + total + "]";
+      const String label = apChannelLabel(ap) + " [" + total + "]";
       this->addNodes(m, label.c_str(), ap.selected ? TFTGREEN : TFTLIGHTGREY, 255, [this, i]() {
         AccessPoint a = access_points->get(i); a.selected = !a.selected;
         if (!a.selected) {   // leaving the profile: drop its client picks too
@@ -6076,7 +6084,7 @@ void MenuFunctions::buildAttackTargets() {
   } else if (apScope) {
     for (int i = 0; i < access_points->size(); i++) {
       const bool sel = access_points->get(i).selected;
-      const String label = String(sel ? "[x] " : "[ ] ") + screenName(access_points->get(i).essid);
+      const String label = String(sel ? "[x] " : "[ ] ") + apChannelLabel(access_points->get(i));
       this->addNodes(m, label.c_str(), sel ? TFTCYAN : TFTLIGHTGREY, 255, [this, i]() {
         AccessPoint a = access_points->get(i); a.selected = !a.selected; access_points->set(i, a);
         this->buildAttackTargets();
