@@ -14,6 +14,17 @@
 #include <ArduinoJson.h>
 #include <algorithm>
 #include <vector>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+// SPI-bus lock shared between the main-loop display/touch code and the WiFi
+// file server's HTTP task. On the shared-bus boards (Mini V3 / V8 / Pancake /
+// T-Dongle) the SD card and the TFT/touch controller sit on one physical SPI
+// bus with separate chip selects, driven by two different drivers that share
+// no lock. The file server reads the SD from its own httpd task, so this mutex
+// keeps an SD read and a TFT/touch access off the wire at the same instant.
+// Created lazily on the first file-server launch; null (and unused) until then.
+extern SemaphoreHandle_t marauder_spi_mutex;
 
 #ifdef HAS_BT
   #include <NimBLEDevice.h> // 1.3.8, 2.3.2
@@ -186,8 +197,9 @@
 #define REMOTE_ID_SCAN_ALL 87
 #define REMOTE_ID_SCAN_TARGET 88
 #define WIFI_SCAN_CSI_MOTION 89
+#define WIFI_SCAN_FILE_SERVER 103   // WiFi SD file-download server (read-only)
 
-#define WIFI_ATTACK_FUNNY_BEACON 99 
+#define WIFI_ATTACK_FUNNY_BEACON 99
 
 #define BASE_MULTIPLIER 4
 
@@ -914,6 +926,15 @@ class WiFiScan
     // raw-capture start so the sniffer callback never walks the access_points
     // LinkedList from ISR context.
     void buildRawCaptureFilter();
+    // WiFi SD file server: hosts a softAP + HTTP page that lists the SD card's
+    // capture files with download links, so pcaps/logs can be pulled over a
+    // browser instead of pulling the microSD card. Read-only; serves files, is
+    // never allowed to write or delete. RunFileServer brings up the AP + httpd;
+    // fileServerCleanup stops the httpd (before shutdownWiFi tears the AP down);
+    // fileServerLoop refreshes the on-screen status.
+    void RunFileServer(uint8_t scan_mode, uint16_t color);
+    void fileServerCleanup();
+    void fileServerLoop(uint32_t currentTime);
     void RunDeauthScan(uint8_t scan_mode, uint16_t color);
     void RunEapolScan(uint8_t scan_mode, uint16_t color);
     void RunProbeScan(uint8_t scan_mode, uint16_t color);

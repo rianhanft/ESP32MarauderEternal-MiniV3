@@ -23,6 +23,10 @@
 static const uint8_t *g_filter_bssid = nullptr;
 uint8_t *current_act = nullptr;
 
+// Shared SD/TFT SPI-bus lock (see WiFiScan.h). Created on first file-server
+// launch; the main-loop touch read and the HTTP SD reads both take it.
+SemaphoreHandle_t marauder_spi_mutex = nullptr;
+
 MacEntry WiFiScan::mac_entries[mac_history_len_half];
 uint8_t WiFiScan::mac_entry_state[mac_history_len_half];
 WiFiEventId_t WiFiScan::eventId;
@@ -2920,6 +2924,8 @@ void WiFiScan::StartScan(uint8_t scan_mode, uint16_t color) {
   }
   else if (scan_mode == WIFI_SCAN_EVIL_PORTAL)
     RunEvilPortal(scan_mode, color);
+  else if (scan_mode == WIFI_SCAN_FILE_SERVER)
+    RunFileServer(scan_mode, color);
   else if (scan_mode == WIFI_SCAN_EAPOL)
     RunEapolScan(scan_mode, color);
   else if (scan_mode == WIFI_SCAN_ACTIVE_EAPOL)
@@ -3344,6 +3350,7 @@ void WiFiScan::StopScan(uint8_t scan_mode) {
   (currentScanMode == WIFI_SCAN_AP) ||
   (currentScanMode == WIFI_SCAN_WAR_DRIVE) ||
   (currentScanMode == WIFI_SCAN_EVIL_PORTAL) ||
+  (currentScanMode == WIFI_SCAN_FILE_SERVER) ||
   (currentScanMode == WIFI_SCAN_RAW_CAPTURE) ||
   (currentScanMode == WIFI_SCAN_STATION) ||
   (currentScanMode == WIFI_SCAN_SIG_STREN) ||
@@ -3401,6 +3408,10 @@ void WiFiScan::StopScan(uint8_t scan_mode) {
     // idempotent (the later call below is a no-op once runServer is clear).
     if (currentScanMode == WIFI_SCAN_EVIL_PORTAL)
       evil_portal_obj.cleanup();
+    // File server: stop the HTTP server before the network stack goes down,
+    // same ordering as Evil Portal, so the next start binds a clean socket.
+    if (currentScanMode == WIFI_SCAN_FILE_SERVER)
+      this->fileServerCleanup();
 
     this->shutdownWiFi();
 
@@ -4574,6 +4585,305 @@ void WiFiScan::RunEvilPortal(uint8_t scan_mode, uint16_t color) {
   evil_portal_obj.begin(ssids, access_points);
   this->wifi_initialized = true;
   initTime = millis();
+}
+
+// ===== WiFi SD file server ==================================================
+// A read-only HTTP server that lists the SD card's files and lets a phone or
+// laptop download them over WiFi: connect to the softAP, open the shown IP in
+// a browser, tap a file. It only ever OPENS files for reading -- it never
+// writes or deletes -- so it cannot corrupt a capture. It reuses the same
+// esp_http_server the Evil Portal uses, so no new library is pulled in.
+static httpd_handle_t file_server_httpd = nullptr;
+static const char* FILE_SERVER_SSID = "MarauderBox-Files";
+static const char* FILE_SERVER_PASS = "marauder1";   // >= 8 chars for WPA2
+
+namespace {
+
+// Percent-encode a path so it survives as an href query value.
+String fsUrlEncode(const String& s) {
+  static const char* hexd = "0123456789ABCDEF";
+  String out;
+  for (size_t i = 0; i < s.length(); i++) {
+    unsigned char c = (unsigned char)s[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '/' || c == '~')
+      out += (char)c;
+    else {
+      out += '%';
+      out += hexd[(c >> 4) & 0xF];
+      out += hexd[c & 0xF];
+    }
+  }
+  return out;
+}
+
+// Decode %XX in the ?f= query value back to a real path.
+String fsUrlDecode(const char* src) {
+  String out;
+  if (src == nullptr) return out;
+  for (size_t i = 0; src[i] != '\0'; i++) {
+    char c = src[i];
+    if (c == '%' && src[i + 1] && src[i + 2]) {
+      auto hex = [](char h) -> int {
+        if (h >= '0' && h <= '9') return h - '0';
+        if (h >= 'a' && h <= 'f') return h - 'a' + 10;
+        if (h >= 'A' && h <= 'F') return h - 'A' + 10;
+        return -1;
+      };
+      int hi = hex(src[i + 1]), lo = hex(src[i + 2]);
+      if (hi >= 0 && lo >= 0) { out += (char)((hi << 4) | lo); i += 2; continue; }
+    }
+    out += c;
+  }
+  return out;
+}
+
+String fsHumanSize(size_t bytes) {
+  if (bytes < 1024) return String((unsigned)bytes) + " B";
+  if (bytes < 1024UL * 1024UL) return String(bytes / 1024.0, 1) + " KB";
+  return String(bytes / (1024.0 * 1024.0), 1) + " MB";
+}
+
+// GET / -> an HTML list of the card's root files, each a download link.
+esp_err_t fileServerRootHandler(httpd_req_t* req) {
+  httpd_resp_set_type(req, "text/html");
+  httpd_resp_sendstr_chunk(req,
+    "<!doctype html><html><head><meta charset=utf-8>"
+    "<meta name=viewport content='width=device-width,initial-scale=1'>"
+    "<title>MarauderBox Files</title><style>"
+    "body{font-family:system-ui,sans-serif;background:#0d0f12;color:#e8e8e8;margin:0;padding:18px}"
+    "h1{font-size:1.15rem;color:#4dffbb;margin:0 0 .3rem}"
+    "p{color:#8a8a8a;margin:.2rem 0 1rem;font-size:.85rem}"
+    "ul{list-style:none;padding:0;margin:0}"
+    "li{padding:.55rem .2rem;border-bottom:1px solid #1e242b}"
+    "a{color:#49cfff;text-decoration:none;word-break:break-all}a:active{color:#fff}"
+    ".sz{color:#6f7681;font-size:.8em;margin-left:.4rem}</style></head><body>"
+    "<h1>MarauderBox &mdash; SD files</h1><p>Tap a file to download.</p><ul>");
+
+  #ifdef HAS_SD
+  if (sd_obj.supported) {
+    // Read every name + size under the shared SPI-bus lock FIRST, then release
+    // the lock and do the (network) sends. Holding the bus lock across a TCP
+    // send would block the main loop's touch read on the shared-bus boards.
+    struct FsRow { String path; String name; size_t size; };
+    std::vector<FsRow> rows;
+    LinkedList<SDDirectoryEntry>* entries = new LinkedList<SDDirectoryEntry>();
+    if (marauder_spi_mutex) xSemaphoreTake(marauder_spi_mutex, portMAX_DELAY);
+    if (sd_obj.listDirectory("/", entries)) {
+      for (int i = 0; i < entries->size(); i++) {
+        SDDirectoryEntry e = entries->get(i);
+        if (e.is_directory) continue;
+        size_t sz = 0;
+        File f = sd_obj.getFile(e.path);
+        if (f) { sz = f.size(); f.close(); }
+        rows.push_back({e.path, e.name, sz});
+      }
+    }
+    if (marauder_spi_mutex) xSemaphoreGive(marauder_spi_mutex);
+    delete entries;
+
+    for (size_t i = 0; i < rows.size(); i++) {
+      String row = "<li><a href='/dl?f=" + fsUrlEncode(rows[i].path) + "'>" +
+                   rows[i].name + "</a><span class=sz>" +
+                   fsHumanSize(rows[i].size) + "</span></li>";
+      httpd_resp_sendstr_chunk(req, row.c_str());
+    }
+    if (rows.empty())
+      httpd_resp_sendstr_chunk(req, "<li>(no files on the card)</li>");
+  } else {
+    httpd_resp_sendstr_chunk(req, "<li>SD card not detected</li>");
+  }
+  #else
+  httpd_resp_sendstr_chunk(req, "<li>No SD support in this build</li>");
+  #endif
+
+  httpd_resp_sendstr_chunk(req, "</ul></body></html>");
+  httpd_resp_sendstr_chunk(req, NULL);   // terminate the chunked response
+  return ESP_OK;
+}
+
+// GET /dl?f=/path -> stream one file as a download. Read-only, root paths only.
+esp_err_t fileServerDownloadHandler(httpd_req_t* req) {
+  String path;
+  size_t qlen = httpd_req_get_url_query_len(req) + 1;
+  if (qlen > 1 && qlen < 512) {
+    char* query = (char*)malloc(qlen);
+    if (query) {
+      if (httpd_req_get_url_query_str(req, query, qlen) == ESP_OK) {
+        char val[256];
+        if (httpd_query_key_value(query, "f", val, sizeof(val)) == ESP_OK)
+          path = fsUrlDecode(val);
+      }
+      free(query);
+    }
+  }
+
+  // Only serve a plain absolute path in the card root; reject traversal.
+  if (path.length() == 0 || !path.startsWith("/") || path.indexOf("..") >= 0) {
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Invalid file");
+    return ESP_FAIL;
+  }
+
+  #ifdef HAS_SD
+  if (!sd_obj.supported) {
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No SD card");
+    return ESP_FAIL;
+  }
+  // Open + stat the file under the shared SPI-bus lock.
+  if (marauder_spi_mutex) xSemaphoreTake(marauder_spi_mutex, portMAX_DELAY);
+  File f = sd_obj.getFile(path);
+  bool bad = (!f || f.isDirectory());
+  if (bad && f) f.close();
+  if (marauder_spi_mutex) xSemaphoreGive(marauder_spi_mutex);
+  if (bad) {
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Not found");
+    return ESP_FAIL;
+  }
+
+  httpd_resp_set_type(req, "application/octet-stream");
+  String base = path.substring(path.lastIndexOf('/') + 1);
+  String disp = "attachment; filename=\"" + base + "\"";
+  httpd_resp_set_hdr(req, "Content-Disposition", disp.c_str());
+
+  // Read each block under the lock, release it, then send over the network.
+  // Per-chunk locking lets a main-loop touch read interleave between blocks so
+  // the UI stays responsive while a large capture downloads.
+  uint8_t buf[1024];
+  esp_err_t rc = ESP_OK;
+  for (;;) {
+    if (marauder_spi_mutex) xSemaphoreTake(marauder_spi_mutex, portMAX_DELAY);
+    int n = f.read(buf, sizeof(buf));
+    if (marauder_spi_mutex) xSemaphoreGive(marauder_spi_mutex);
+    if (n <= 0) break;
+    if (httpd_resp_send_chunk(req, (const char*)buf, (size_t)n) != ESP_OK) {
+      rc = ESP_FAIL;   // client disconnected mid-download
+      break;
+    }
+  }
+  if (marauder_spi_mutex) xSemaphoreTake(marauder_spi_mutex, portMAX_DELAY);
+  f.close();
+  if (marauder_spi_mutex) xSemaphoreGive(marauder_spi_mutex);
+  httpd_resp_send_chunk(req, NULL, 0);   // terminate
+  return rc;
+  #else
+  httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No SD support");
+  return ESP_FAIL;
+  #endif
+}
+
+}  // namespace
+
+void WiFiScan::fileServerCleanup() {
+  // Stop the HTTP server (called from StopScan BEFORE shutdownWiFi, while lwIP
+  // is still up, so the listening socket closes cleanly). Idempotent.
+  if (file_server_httpd != nullptr) {
+    httpd_stop(file_server_httpd);
+    file_server_httpd = nullptr;
+  }
+}
+
+void WiFiScan::RunFileServer(uint8_t scan_mode, uint16_t color) {
+  this->setLEDMode(MODE_SNIFF);
+
+  // Plain 2.4 GHz WPA2 softAP on channel 1 (phone-friendly, no channel
+  // guessing). Arduino owns the softAP so shutdownWiFi() tears it fully down
+  // afterward -- the Evil Portal teardown notes apply here too.
+  WiFi.mode(WIFI_AP);
+  WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
+                    IPAddress(255, 255, 255, 0));
+  // Retry a few times: WiFi.softAP() can fail on the first attempt right after
+  // heavy radio use (the Evil Portal bring-up documents the same quirk).
+  bool ap_up = false;
+  for (int attempt = 0; attempt < 3 && !ap_up; attempt++) {
+    ap_up = WiFi.softAP(FILE_SERVER_SSID, FILE_SERVER_PASS, 1) &&
+            WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
+    if (!ap_up) {
+      WiFi.softAPdisconnect(true);
+      delay(100);
+      WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
+                        IPAddress(255, 255, 255, 0));
+    }
+  }
+  esp_wifi_set_ps(WIFI_PS_NONE);   // keep the AP responsive (no modem sleep)
+
+  // Create the shared SPI-bus lock before the HTTP server exists, so a handler
+  // can never run an SD read before the lock is available. SD and the TFT share
+  // one bus on these boards; the lock serializes the httpd task's SD reads
+  // against the main loop's touch reads. (The main loop does no TFT *drawing*
+  // in this mode -- see the FILE_SERVER exclusions in MenuFunctions::main.)
+  if (marauder_spi_mutex == nullptr)
+    marauder_spi_mutex = xSemaphoreCreateMutex();
+
+  // Paint the static "how to connect" screen ONCE, now, in the main task while
+  // no HTTP handler can be touching the SD. After this the main loop draws
+  // nothing in file-server mode, so the httpd task owns the SPI bus for SD and
+  // the screen stays as painted here until the user exits.
+  #ifdef HAS_SCREEN
+    this->setupScanDisplayArea(TFT_WHITE, color);
+    #ifdef HAS_FULL_SCREEN
+      display_obj.tft.fillRect(0, 16, SCREEN_WIDTH, 16, color);
+      display_obj.tft.setTextColor(TFT_BLACK, color);
+      display_obj.scanTitle(" File Server ", SCREEN_WIDTH / 2, 16, 2);
+    #endif
+    display_obj.tft.setTextColor(TFT_GREEN, TFT_BLACK);
+    this->fileServerLoop(millis());   // one-time info paint (SSID / pass / URL)
+  #endif
+
+  // (Re)start the HTTP server on a fresh socket.
+  this->fileServerCleanup();
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.server_port = 80;
+  config.ctrl_port = 32768;
+  config.lru_purge_enable = true;
+  config.max_uri_handlers = 8;
+  config.stack_size = 8192;   // room for the 1 KB file-read buffer on the stack
+  config.max_open_sockets = 4;
+  if (httpd_start(&file_server_httpd, &config) == ESP_OK) {
+    httpd_uri_t root_uri = {};
+    root_uri.uri = "/";
+    root_uri.method = HTTP_GET;
+    root_uri.handler = fileServerRootHandler;
+    httpd_register_uri_handler(file_server_httpd, &root_uri);
+
+    httpd_uri_t dl_uri = {};
+    dl_uri.uri = "/dl";
+    dl_uri.method = HTTP_GET;
+    dl_uri.handler = fileServerDownloadHandler;
+    httpd_register_uri_handler(file_server_httpd, &dl_uri);
+  } else {
+    file_server_httpd = nullptr;
+    Serial.println(F("File server: httpd_start failed"));
+  }
+
+  this->wifi_initialized = true;
+  initTime = millis();
+  this->last_ui_update = 0;
+
+  Serial.println(F("WiFi file server started:"));
+  Serial.println("  SSID: " + String(FILE_SERVER_SSID));
+  Serial.println("  Pass: " + String(FILE_SERVER_PASS));
+  Serial.println("  URL : http://" + WiFi.softAPIP().toString() + "/");
+}
+
+void WiFiScan::fileServerLoop(uint32_t currentTime) {
+  // Repaint the on-screen "how to connect" panel (and the live client count).
+  #ifdef HAS_SCREEN
+    display_obj.tft.fillRect(0,
+                             (STATUS_BAR_WIDTH * 2) + 1 + EXT_BUTTON_WIDTH,
+                             TFT_WIDTH,
+                             TFT_HEIGHT - STATUS_BAR_WIDTH + 1,
+                             TFT_BLACK);
+    display_obj.tft.setCursor(0, (STATUS_BAR_WIDTH * 2) + CHAR_WIDTH + EXT_BUTTON_WIDTH);
+    display_obj.tft.setTextSize(1);
+    display_obj.tft.setTextColor(TFT_GREEN, TFT_BLACK);
+    display_obj.tft.println(" Connect to WiFi:");
+    display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    display_obj.tft.println(" SSID: " + String(FILE_SERVER_SSID));
+    display_obj.tft.println(" Pass: " + String(FILE_SERVER_PASS));
+    display_obj.tft.setTextColor(TFT_CYAN, TFT_BLACK);
+    display_obj.tft.println(" http://" + WiFi.softAPIP().toString());
+    display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    display_obj.tft.println(" Clients: " + String((int)WiFi.softAPgetStationNum()));
+  #endif
 }
 
 // Function to start running a beacon scan
@@ -14043,6 +14353,14 @@ void WiFiScan::main(uint32_t currentTime)
       this->initTime = millis();
       this->RunGPSNmea();
     }
+  }
+  else if (currentScanMode == WIFI_SCAN_FILE_SERVER) {
+    // Nothing to do here. The HTTP server runs in its own task and reads the SD
+    // card, which shares the SPI bus with the TFT on these boards. The info
+    // screen was painted once in RunFileServer and the main loop deliberately
+    // draws nothing in this mode (see the FILE_SERVER exclusions in
+    // MenuFunctions::main), so the httpd task is the only SPI user while
+    // serving and there is no shared-bus contention to redraw into.
   }
   else if (currentScanMode == WIFI_SCAN_EVIL_PORTAL) {
     if (currentTime - initTime >= (this->channel_hop_delay * HOP_DELAY) / 4) {

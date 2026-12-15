@@ -348,7 +348,9 @@ void MenuFunctions::main(uint32_t currentTime)
     if (currentTime - initTime >= BANNER_TIME) {
       this->initTime = millis();
       if ((wifi_scan_obj.currentScanMode != LV_JOIN_WIFI) &&
-          (wifi_scan_obj.currentScanMode != LV_ADD_SSID) && (wifi_scan_obj.currentScanMode != WIFI_PACKET_MONITOR)) // GCOVR_EXCL_LINE -- Packet Monitor owns its full hardware display.
+          (wifi_scan_obj.currentScanMode != LV_ADD_SSID) &&
+          (wifi_scan_obj.currentScanMode != WIFI_SCAN_FILE_SERVER) && // SD shares the SPI bus with the TFT; draw nothing while the file server reads the card.
+          (wifi_scan_obj.currentScanMode != WIFI_PACKET_MONITOR)) // GCOVR_EXCL_LINE -- Packet Monitor owns its full hardware display.
         this->updateStatusBar();
 
       // Do channel analyzer stuff
@@ -397,7 +399,8 @@ void MenuFunctions::main(uint32_t currentTime)
       (wifi_scan_obj.currentScanMode != WIFI_ATTACK_MIMIC) &&
 	  (wifi_scan_obj.currentScanMode != WIFI_ATTACK_FUNNY_BEACON) &&
       (wifi_scan_obj.currentScanMode != WIFI_ATTACK_RICK_ROLL) &&
-      (wifi_scan_obj.currentScanMode != WIFI_SCAN_EVIL_PORTAL))
+      (wifi_scan_obj.currentScanMode != WIFI_SCAN_EVIL_PORTAL) &&
+      (wifi_scan_obj.currentScanMode != WIFI_SCAN_FILE_SERVER))
     #if defined(MARAUDER_V8)
       if (wifi_scan_obj.currentScanMode != WIFI_SCAN_CSI_MOTION)
     #endif
@@ -407,8 +410,18 @@ void MenuFunctions::main(uint32_t currentTime)
   int pre_getTouch = millis();
 
   #ifdef HAS_ILI9341
-    if (!this->disable_touch)
+    if (!this->disable_touch) {
+      // The touch controller shares the SPI bus with the SD card on the
+      // shared-bus boards. While the WiFi file server is running, its HTTP task
+      // reads the SD; take the shared bus lock around this touch read so an SD
+      // read and a touch read never drive the bus at the same instant. The lock
+      // is null (and skipped) until the file server has created it, so normal
+      // scans are unaffected. No StopScan/httpd_stop runs inside this guarded
+      // region, so it cannot deadlock against the httpd task.
+      if (marauder_spi_mutex) xSemaphoreTake(marauder_spi_mutex, portMAX_DELAY);
       pressed = display_obj.updateTouch(&t_x, &t_y);
+      if (marauder_spi_mutex) xSemaphoreGive(marauder_spi_mutex);
+    }
   #endif
 
   #ifdef MARAUDER_M5STACK_CORE2_AWS
@@ -4150,6 +4163,14 @@ void MenuFunctions::buildWiFiGeneralMenu()
         }, false);
       }
       this->changeMenu(&wifiAPMenu, true);
+    });
+
+    // WiFi SD file server: hosts an AP + web page to download the card's
+    // captures from a phone/laptop browser. Read-only; no cable or card reader.
+    this->addNodes(&wifiGeneralMenu, "File Server", TFTGREEN, KEYBOARD_ICO, [this](){
+      display_obj.clearScreen();
+      this->drawStatusBar();
+      wifi_scan_obj.StartScan(WIFI_SCAN_FILE_SERVER, TFT_GREEN);
     });
 
     this->addNodes(&wifiGeneralMenu, "Join WiFi", TFTWHITE, KEYBOARD_ICO, [this](){
