@@ -3413,6 +3413,15 @@ void WiFiScan::StopScan(uint8_t scan_mode) {
     if (currentScanMode == WIFI_SCAN_FILE_SERVER)
       this->fileServerCleanup();
 
+    // End a live Wireshark stream: drop the USB serial output and the capture
+    // override back to normal so later SD captures behave as configured. The
+    // last buffered bytes still flush on the next buffer_obj.save() in loop().
+    if (this->wireshark_stream) {
+      this->wireshark_stream = false;
+      this->save_serial = false;
+      buffer_obj.forceCapture = false;
+    }
+
     this->shutdownWiFi();
 
     if (!this->wifi_connected) {
@@ -7586,6 +7595,16 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
   if (scan_mode == WIFI_SCAN_RAW_CAPTURE)
     this->buildRawCaptureFilter();
 
+  // Live Wireshark streaming is a raw capture with the pcap stream sent out the
+  // USB serial port. Force capture on (so the user needn't flip SavePCAP) and
+  // enable serial output BEFORE startPcap opens the buffer. The same selected-
+  // AP filter as a normal raw sniff applies, so the stream honors the picker.
+  if (this->wireshark_stream) {
+    buffer_obj.forceCapture = true;
+    this->save_serial = true;
+    Serial.println(F("MarauderBox: streaming pcap to USB for Wireshark"));
+  }
+
   if (scan_mode != WIFI_SCAN_SIG_STREN)
     startPcap("raw");
 
@@ -7597,7 +7616,7 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
       display_obj.tft.fillRect(0,16,SCREEN_WIDTH,16, color);
       if (scan_mode != WIFI_SCAN_SIG_STREN) {
         display_obj.tft.setTextColor(TFT_BLACK, color);
-        display_obj.scanTitle(text_table1[58],SCREEN_WIDTH / 2,16,2);
+        display_obj.scanTitle(this->wireshark_stream ? " Wireshark USB " : text_table1[58],SCREEN_WIDTH / 2,16,2);
       }
       else {
         display_obj.tft.setTextColor(TFT_BLACK, color);

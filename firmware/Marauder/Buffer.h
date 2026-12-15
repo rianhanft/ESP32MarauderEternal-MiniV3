@@ -27,6 +27,10 @@ class Buffer {
     void save();
     String getFileName();
     void setDirectory(const char* path);
+    // When true, capture is forced on even if the SavePCAP setting is off. Used
+    // by the live-Wireshark stream so the user does not have to flip a setting
+    // first. Set before a capture starts, cleared when it stops.
+    bool forceCapture = false;
   private:
     void createFile(const char* name, bool is_pcap, bool is_gpx = false);
     void open(bool is_pcap);

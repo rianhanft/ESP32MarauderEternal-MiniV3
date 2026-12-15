@@ -1325,6 +1325,11 @@ class WiFiScan
     void tagPOI(const char* label = nullptr);
 
     bool save_serial = false;
+    // Live Wireshark streaming: a raw capture launched with this flag set streams
+    // the pcap record stream out the USB serial port (save_serial) and forces the
+    // buffer to capture regardless of the SavePCAP setting, so a host-side extcap
+    // can feed Wireshark in real time. Cleared when that capture stops.
+    bool wireshark_stream = false;
     void startPcap(const char* file_name);
     void startLog(const char* file_name);
     void startGPX(const char* file_name);

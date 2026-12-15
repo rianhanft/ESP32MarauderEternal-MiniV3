@@ -2319,6 +2319,20 @@ void MenuFunctions::buildRawSniffMenu() {
     wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
   });
 
+  // Live Wireshark stream over USB. Same capture + same network selection as
+  // "Start" above, but the pcap record stream is sent out the USB serial port
+  // for a host-side extcap (or the bundled script) to feed Wireshark in real
+  // time. Works with the card absent -- it streams only, never needing SD.
+  const String stream_label = selected > 0
+      ? ("Stream to USB: " + String(selected) + " sel")
+      : "Stream to USB (all)";
+  this->addNodes(&rawSniffMenu, stream_label.c_str(), TFTCYAN, PACKET_MONITOR, [this]() {
+    display_obj.clearScreen();
+    this->drawStatusBar();
+    wifi_scan_obj.wireshark_stream = true;   // RunRawScan sets save_serial + forceCapture
+    wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
+  });
+
   this->addNodes(&rawSniffMenu, "Select Network", TFTNAVY, KEYBOARD_ICO, [this]() {
     this->buildRawSniffApSelect();
   });
