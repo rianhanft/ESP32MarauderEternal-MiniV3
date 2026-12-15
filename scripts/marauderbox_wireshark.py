@@ -38,12 +38,67 @@ the baud rate is nominal and ignored by the hardware.
 """
 
 import argparse
+import struct
 import sys
 import time
 
 BEGIN = b"[BUF/BEGIN]"
 CLOSE = b"[BUF/CLOSE]"
 DLT_IEEE802_11 = 105  # must match PcapHeader.cpp (writeLittleEndian32(105,...))
+# On-the-wire bytes of the little-endian pcap magic 0xa1b2c3d4 (how both this
+# script and the firmware's writeLittleEndian32() lay it down).
+PCAP_MAGIC = b"\xd4\xc3\xb2\xa1"
+PCAP_GLOBAL_HEADER_SIZE = 24
+
+
+def make_global_header(snaplen=65535, linktype=DLT_IEEE802_11):
+    """A standard little-endian pcap global header (magic a1b2c3d4, v2.4)."""
+    return struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, snaplen, linktype)
+
+
+class HeaderStripper:
+    """Wraps the output stream and drops the device's OWN pcap global header if
+    we happen to catch it, so it is never duplicated. We always write a fresh
+    header ourselves (see pump), which is what makes the stream valid even when
+    this script starts mid-capture -- the exact case that yields Wireshark's
+    'magic = 0x0000026d' error (that value is a packet timestamp, not a header).
+    """
+
+    def __init__(self, out):
+        self.out = out
+        self.decided = False
+        self.pending = bytearray()
+
+    def write(self, data):
+        if self.decided:
+            self.out.write(data)
+            return
+        self.pending += data
+        if len(self.pending) < PCAP_GLOBAL_HEADER_SIZE:
+            return  # wait until we can tell whether a header is at the front
+        buf = bytes(self.pending)
+        self.pending = bytearray()
+        self.decided = True
+        if buf[:4] == PCAP_MAGIC:
+            buf = buf[PCAP_GLOBAL_HEADER_SIZE:]  # drop the device's header
+        if buf:
+            self.out.write(buf)
+
+    def flush(self):
+        self.out.flush()
+
+    def close_emit(self):
+        # Stream ended before we accumulated a full header's worth of bytes:
+        # emit whatever we have (minus a header if one is present and complete).
+        if not self.decided and self.pending:
+            buf = bytes(self.pending)
+            self.pending = bytearray()
+            self.decided = True
+            if len(buf) >= PCAP_GLOBAL_HEADER_SIZE and buf[:4] == PCAP_MAGIC:
+                buf = buf[PCAP_GLOBAL_HEADER_SIZE:]
+            if buf:
+                self.out.write(buf)
+        self.out.flush()
 
 
 def _fail(msg):
@@ -71,6 +126,14 @@ def pump(ser, out):
     Everything outside a [BUF/BEGIN]..[BUF/CLOSE] pair (console/CLI text) is
     discarded. `out` must be a binary, flushable stream.
     """
+    # Always start the output with our own valid pcap global header, so the
+    # stream is well-formed no matter when this script attaches relative to the
+    # device's capture. The device's own header (if we catch it) is dropped by
+    # the HeaderStripper so it is never duplicated.
+    out.write(make_global_header())
+    out.flush()
+    sink = HeaderStripper(out)
+
     buf = bytearray()
     in_chunk = False
     try:
@@ -98,19 +161,23 @@ def pump(ser, out):
                         # emit everything except a possible partial close marker
                         keep = len(CLOSE) - 1
                         if len(buf) > keep:
-                            out.write(bytes(buf[: len(buf) - keep]))
-                            out.flush()
+                            sink.write(bytes(buf[: len(buf) - keep]))
+                            sink.flush()
                             del buf[: len(buf) - keep]
                         break
-                    out.write(bytes(buf[:j]))
-                    out.flush()
+                    sink.write(bytes(buf[:j]))
+                    sink.flush()
                     del buf[: j + len(CLOSE)]
                     in_chunk = False
     except (BrokenPipeError, KeyboardInterrupt):
-        return
+        pass
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write("marauderbox_wireshark: stream ended: %s\n" % exc)
-        return
+    finally:
+        try:
+            sink.close_emit()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---- extcap protocol ------------------------------------------------------
