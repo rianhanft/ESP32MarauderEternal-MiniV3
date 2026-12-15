@@ -31,6 +31,12 @@ class Buffer {
     // by the live-Wireshark stream so the user does not have to flip a setting
     // first. Set before a capture starts, cleared when it stops.
     bool forceCapture = false;
+    // Optional extra sink: a connected TCP client (WiFiClient is a Print). When
+    // set, each flush also writes the raw pcap records to it with no [BUF/..]
+    // markers (TCP is a dedicated channel). The pcap global header is sent to
+    // the client by WiFiScan when it connects. Set/cleared by WiFiScan; null
+    // when no Wireshark-over-WiFi client is connected.
+    Print* pcapTcp = nullptr;
   private:
     void createFile(const char* name, bool is_pcap, bool is_gpx = false);
     void open(bool is_pcap);
@@ -43,6 +49,7 @@ class Buffer {
     bool writeUnlocked(const uint8_t* buf, uint32_t len);
     void saveFs();
     void saveSerial();
+    void saveTcp();
 
     uint8_t* bufA;
     uint8_t* bufB;

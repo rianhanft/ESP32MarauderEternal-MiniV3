@@ -1330,6 +1330,14 @@ class WiFiScan
     // buffer to capture regardless of the SavePCAP setting, so a host-side extcap
     // can feed Wireshark in real time. Cleared when that capture stops.
     bool wireshark_stream = false;
+    // Live Wireshark streaming over WiFi/TCP instead of USB. A raw capture
+    // launched with this flag hosts a softAP ("MarauderBox-Stream") and a TCP
+    // server; a connected client is sent the pcap header then the live record
+    // stream (Buffer::pcapTcp). Hosting an AP locks the single radio to one
+    // channel, so this captures ONE channel (the selected network's / the set
+    // channel) and does not hop. Cleared when the capture stops.
+    bool wireshark_tcp = false;
+    void wiresharkTcpLoop();
     void startPcap(const char* file_name);
     void startLog(const char* file_name);
     void startGPX(const char* file_name);

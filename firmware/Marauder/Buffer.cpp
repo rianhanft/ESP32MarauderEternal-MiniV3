@@ -266,6 +266,21 @@ void Buffer::saveSerial() {
   free(buf);
 }
 
+// Stream the buffered pcap records straight to the connected TCP client. No
+// [BUF/..] markers: TCP is a dedicated channel, so Wireshark reads clean pcap.
+// The global header was already sent to the client when it connected. Runs
+// outside the buffer critical section (saving==true blocks the RX callback),
+// so the network write cannot race the promiscuous-callback writes.
+void Buffer::saveTcp() {
+  if(useA){
+    if(bufSizeB > 0) pcapTcp->write(bufB, bufSizeB);
+    if(bufSizeA > 0) pcapTcp->write(bufA, bufSizeA);
+  } else {
+    if(bufSizeA > 0) pcapTcp->write(bufA, bufSizeA);
+    if(bufSizeB > 0) pcapTcp->write(bufB, bufSizeB);
+  }
+}
+
 void Buffer::save() {
   portENTER_CRITICAL(&bufferMux);
   saving = true;
@@ -279,6 +294,7 @@ void Buffer::save() {
 
   if(this->fs) saveFs();
   if(this->serial) saveSerial();
+  if(this->pcapTcp) saveTcp();
 
   portENTER_CRITICAL(&bufferMux);
   bufSizeA = 0;

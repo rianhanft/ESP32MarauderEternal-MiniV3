@@ -13,6 +13,8 @@
 #include "UploadStreamBuffer.h"
 #include "CensorText.h"
 #include "lang_var.h"
+#include "PcapHeader.h"
+#include <WiFiServer.h>
 #include <esp_ota_ops.h>
 #include <esp_heap_caps.h>
 
@@ -26,6 +28,13 @@ uint8_t *current_act = nullptr;
 // Shared SD/TFT SPI-bus lock (see WiFiScan.h). Created on first file-server
 // launch; the main-loop touch read and the HTTP SD reads both take it.
 SemaphoreHandle_t marauder_spi_mutex = nullptr;
+
+// Wireshark-over-WiFi (TCP) streaming: a single-client TCP server fed by the
+// raw capture. Lifecycle (create/begin/stop) is driven by RunRawScan /
+// wiresharkTcpLoop / StopScan; buffer_obj.pcapTcp points at the live client.
+static WiFiServer* wireshark_tcp_server = nullptr;
+static WiFiClient wireshark_tcp_client;
+static const uint16_t WIRESHARK_TCP_PORT = 2323;
 
 MacEntry WiFiScan::mac_entries[mac_history_len_half];
 uint8_t WiFiScan::mac_entry_state[mac_history_len_half];
@@ -3420,6 +3429,21 @@ void WiFiScan::StopScan(uint8_t scan_mode) {
       this->wireshark_stream = false;
       this->save_serial = false;
       buffer_obj.forceCapture = false;
+    }
+
+    // End a Wireshark-over-WiFi stream: drop the TCP sink and tear down the
+    // client + listening socket before the network stack goes down, so the
+    // next start binds a clean socket. shutdownWiFi() stops the softAP.
+    if (this->wireshark_tcp) {
+      this->wireshark_tcp = false;
+      buffer_obj.pcapTcp = nullptr;
+      buffer_obj.forceCapture = false;
+      wireshark_tcp_client.stop();
+      if (wireshark_tcp_server != nullptr) {
+        wireshark_tcp_server->stop();
+        delete wireshark_tcp_server;
+        wireshark_tcp_server = nullptr;
+      }
     }
 
     this->shutdownWiFi();
@@ -7604,6 +7628,12 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
     this->save_serial = true;
     Serial.println(F("MarauderBox: streaming pcap to USB for Wireshark"));
   }
+  // Live Wireshark over WiFi/TCP: same capture, but a softAP + TCP server feed
+  // the pcap to a client over the network (set up at the end of this function).
+  // Force capture on; the TCP sink attaches when a client connects.
+  if (this->wireshark_tcp) {
+    buffer_obj.forceCapture = true;
+  }
 
   if (scan_mode != WIFI_SCAN_SIG_STREN)
     startPcap("raw");
@@ -7616,7 +7646,7 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
       display_obj.tft.fillRect(0,16,SCREEN_WIDTH,16, color);
       if (scan_mode != WIFI_SCAN_SIG_STREN) {
         display_obj.tft.setTextColor(TFT_BLACK, color);
-        display_obj.scanTitle(this->wireshark_stream ? " Wireshark USB " : text_table1[58],SCREEN_WIDTH / 2,16,2);
+        display_obj.scanTitle(this->wireshark_stream ? " Wireshark USB " : (this->wireshark_tcp ? " Wireshark WiFi " : text_table1[58]),SCREEN_WIDTH / 2,16,2);
       }
       else {
         display_obj.tft.setTextColor(TFT_BLACK, color);
@@ -7641,6 +7671,48 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
     #endif
   #endif
   
+  // Wireshark-over-WiFi (TCP): host a softAP so a laptop/phone can connect, and
+  // capture promiscuously on that AP's channel. One radio means one channel, so
+  // this does NOT hop -- it captures the selected network's channel (set by
+  // buildRawCaptureFilter) or the current set channel. The host joins the AP and
+  // pulls the pcap from the TCP server (see wiresharkTcpLoop()).
+  if (this->wireshark_tcp) {
+    uint8_t ch = (this->set_channel >= 1 && this->set_channel <= 177)
+                   ? this->set_channel : 1;
+    WiFi.mode(WIFI_AP);
+    WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
+                      IPAddress(255, 255, 255, 0));
+    bool ap_up = false;
+    for (int attempt = 0; attempt < 3 && !ap_up; attempt++) {
+      ap_up = WiFi.softAP("MarauderBox-Stream", "marauder1", ch) &&
+              WiFi.softAPIP() != IPAddress(0, 0, 0, 0);
+      if (!ap_up) {
+        WiFi.softAPdisconnect(true);
+        delay(100);
+        WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
+                          IPAddress(255, 255, 255, 0));
+      }
+    }
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    // Promiscuous capture layered on the softAP (same radio, same channel).
+    esp_wifi_set_promiscuous_filter(&filt);
+    esp_wifi_set_promiscuous_rx_cb(beaconSnifferCallback);
+    esp_wifi_set_promiscuous(true);
+    if (wireshark_tcp_server == nullptr)
+      wireshark_tcp_server = new WiFiServer(WIRESHARK_TCP_PORT);
+    wireshark_tcp_server->begin();
+    wireshark_tcp_server->setNoDelay(true);
+    wireshark_tcp_client.stop();
+    buffer_obj.pcapTcp = nullptr;   // attached when a client connects
+    Serial.printf("MarauderBox: Wireshark TCP stream on channel %u. Join AP "
+                  "'MarauderBox-Stream' (pass marauder1), then connect to "
+                  "%s:%u\n", ch, WiFi.softAPIP().toString().c_str(),
+                  (unsigned)WIRESHARK_TCP_PORT);
+    this->wifi_initialized = true;
+    initTime = millis();
+    return;
+  }
+
   esp_wifi_init(&cfg2);
   #ifdef HAS_IDF_3
     esp_wifi_set_country(&country);
@@ -7650,6 +7722,34 @@ void WiFiScan::RunRawScan(uint8_t scan_mode, uint16_t color) {
   this->changeChannel(this->set_channel);
   this->wifi_initialized = true;
   initTime = millis();
+}
+
+// Manage the single Wireshark-over-WiFi TCP client: reap a dropped one, accept
+// a new one, and prime it with the pcap global header so the records that
+// follow (streamed by buffer_obj.save -> saveTcp) form a valid pcap stream.
+void WiFiScan::wiresharkTcpLoop() {
+  if (wireshark_tcp_server == nullptr)
+    return;
+
+  // Client went away -> detach the sink so a new one can attach.
+  if (buffer_obj.pcapTcp != nullptr && !wireshark_tcp_client.connected()) {
+    buffer_obj.pcapTcp = nullptr;
+    wireshark_tcp_client.stop();
+  }
+
+  // No active client -> accept one if waiting, send it the header, attach sink.
+  if (buffer_obj.pcapTcp == nullptr) {
+    WiFiClient incoming = wireshark_tcp_server->available();
+    if (incoming) {
+      wireshark_tcp_client = incoming;
+      wireshark_tcp_client.setNoDelay(true);
+      uint8_t header[marauder::kPcapGlobalHeaderSize];
+      marauder::makePcapGlobalHeader(SNAP_LEN, header);
+      wireshark_tcp_client.write(header, sizeof(header));
+      buffer_obj.pcapTcp = &wireshark_tcp_client;
+      Serial.println(F("MarauderBox: Wireshark TCP client connected"));
+    }
+  }
 }
 
 void WiFiScan::RunDeauthScan(uint8_t scan_mode, uint16_t color) {
@@ -14261,7 +14361,12 @@ void WiFiScan::main(uint32_t currentTime)
   }
   else if ((currentScanMode == WIFI_SCAN_PACKET_RATE) ||
             (currentScanMode == WIFI_SCAN_RAW_CAPTURE)) {
-    if ((currentScanMode == WIFI_SCAN_RAW_CAPTURE) && this->raw_filter_active) {
+    if ((currentScanMode == WIFI_SCAN_RAW_CAPTURE) && this->wireshark_tcp) {
+      // TCP streaming hosts a softAP, pinning the radio to one channel: never
+      // hop (it would drop the AP and the client). Just service the client.
+      this->wiresharkTcpLoop();
+    }
+    else if ((currentScanMode == WIFI_SCAN_RAW_CAPTURE) && this->raw_filter_active) {
       // Target-filtered raw capture. Single channel -> stay locked to it (set
       // at scan start), so we never wander off the selected network. Multiple
       // channels -> filtered hop that only dwells on the selected networks'

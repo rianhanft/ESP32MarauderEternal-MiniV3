@@ -2333,6 +2333,22 @@ void MenuFunctions::buildRawSniffMenu() {
     wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
   });
 
+  // Live Wireshark stream over WiFi. The device hosts a softAP
+  // ("MarauderBox-Stream" / pass "marauder1") and serves the pcap on TCP
+  // :2323. A laptop/phone joins the AP and pulls the stream (host script's
+  // --tcp mode, or a Wireshark TCP/named pipe). One radio => one channel, so
+  // this captures the SELECTED network's channel (or the set channel) and does
+  // NOT hop. No USB cable needed; works with the SD card absent.
+  const String tcp_label = selected > 0
+      ? ("Stream to WiFi: " + String(selected) + " sel")
+      : "Stream to WiFi (all)";
+  this->addNodes(&rawSniffMenu, tcp_label.c_str(), TFTCYAN, PACKET_MONITOR, [this]() {
+    display_obj.clearScreen();
+    this->drawStatusBar();
+    wifi_scan_obj.wireshark_tcp = true;   // RunRawScan hosts the AP + TCP server
+    wifi_scan_obj.StartScan(WIFI_SCAN_RAW_CAPTURE, TFT_WHITE);
+  });
+
   this->addNodes(&rawSniffMenu, "Select Network", TFTNAVY, KEYBOARD_ICO, [this]() {
     this->buildRawSniffApSelect();
   });
